@@ -1,0 +1,356 @@
+export type Cadence =
+  | 'auto'
+  | 'daily'
+  | 'weekly'
+  | 'biweekly'
+  | 'monthly'
+  | 'bimonthly'
+  | 'quarterly'
+  | 'annual'
+  | 'sequential';
+export type TimelineMode = 'auto' | 'calendar' | 'sequential';
+
+export interface WikiFacts {
+  publisher?: string[];
+  country?: string[];
+  inception?: string;
+  dissolved?: string;
+  frequency?: string;
+  genre?: string[];
+  issn?: string;
+  precededBy?: string[];
+  succeededBy?: string[];
+  language?: string;
+  source?: 'wikipedia' | 'wikidata' | 'archive' | 'synthesized';
+}
+
+export interface SearchFilters {
+  decade?: string;
+  minIssues?: number;
+  topic?: string;
+  country?: string;
+  language?: string;
+  publisher?: string;
+  openOnly?: boolean;
+}
+
+export interface AvailableFilters {
+  topics: string[];
+  countries: string[];
+  languages: string[];
+  publishers: string[];
+}
+
+export interface Series {
+  id: string;
+  name: string;
+  sort_name: string;
+  ia_collection: string | null;
+  description: string | null;
+  cover_identifier: string | null;
+  issue_count: number;
+  first_year: number | null;
+  last_year: number | null;
+  cadence: Cadence;
+  timeline_mode: TimelineMode;
+  wiki_title: string | null;
+  wiki_summary: string | null;
+  wiki_url: string | null;
+  wiki_thumbnail: string | null;
+  wiki_wikidata_id: string | null;
+  wiki_facts_json: string | null;
+  wikiFacts?: WikiFacts | null;
+  wiki_status: 'pending' | 'matched' | 'not_found' | 'unlinked';
+}
+
+export interface Issue {
+  identifier: string;
+  series_id: string;
+  title: string;
+  raw_date: string | null;
+  pub_year: number | null;
+  pub_month: number | null;
+  pub_month_end: number | null;
+  pub_day: number | null;
+  volume: number | null;
+  issue_number: number | null;
+  issue_number_end: number | null;
+  is_special: number;
+  special_label: string | null;
+  downloads: number;
+  access_restricted: number;
+}
+
+export type CalendarSlot =
+  | {
+      status: 'available';
+      slotIndex: number;
+      month: number;
+      monthEnd: number | null;
+      label: string;
+      primary: Issue;
+      scans: Issue[];
+    }
+  | {
+      status: 'covered';
+      slotIndex: number;
+      month: number;
+      label: string;
+      coveredByMonth: number;
+    }
+  | {
+      status: 'missing';
+      slotIndex: number;
+      month: number;
+      year: number;
+      label: string;
+    };
+
+export interface StackedIssue {
+  primary: Issue;
+  scans: Issue[];
+}
+
+export type DailyDayCell =
+  | { day: number; status: 'available'; primary: Issue; scans: Issue[] }
+  | { day: number; status: 'missing' };
+
+export interface DailyMonthGrid {
+  month: number;
+  label: string;
+  daysInMonth: number;
+  availableCount: number;
+  days: DailyDayCell[];
+}
+
+export type TimelineYearSection =
+  | {
+      type: 'year';
+      year: number;
+      availableCount: number;
+      expectedCount: number;
+      slots: CalendarSlot[];
+      dailyMonths?: DailyMonthGrid[];
+      specials: Issue[];
+      undatedInYear: StackedIssue[];
+    }
+  | {
+      type: 'missing_year';
+      year: number;
+    };
+
+export type SequentialSlot =
+  | { type: 'available'; issueNumber: number; primary: Issue; scans: Issue[] }
+  | { type: 'missing_issue'; issueNumber: number }
+  | { type: 'missing_range'; from: number; to: number; count: number };
+
+export interface SeriesTimeline {
+  effectiveMode: 'calendar' | 'sequential';
+  effectiveCadence: 'daily' | 'weekly' | 'biweekly' | 'monthly' | 'bimonthly' | 'quarterly' | 'annual' | 'sequential';
+  totalIssues: number;
+  visibleIssues: number;
+  restrictedCount: number;
+  years: TimelineYearSection[];
+  sequentialSlots: SequentialSlot[];
+  coverage: Array<{ year: number; available: number; expected: number; ratio: number }>;
+  unmatched: Issue[];
+}
+
+export interface DiscoveredMagazine {
+  id: string;
+  name: string;
+  issueCount: number;
+  firstYear: number | null;
+  lastYear: number | null;
+  coverIdentifier: string | null;
+  sampleTitles: string[];
+  source: 'local' | 'archive';
+}
+
+export interface FeaturedMagazine {
+  id: string;
+  name: string;
+  collectionId: string;
+  tagline: string;
+  yearsHint: string;
+  imported: boolean;
+  issueCount: number;
+  coverIdentifier: string | null;
+}
+
+export interface CatalogStatus {
+  available: boolean;
+  version: string | null;
+  builtAt: number | null;
+  lastFullSyncDate: string | null;
+  issueCount: number;
+  seriesCount: number;
+  dbSizeBytes: number;
+  manifestUrl: string;
+}
+
+export interface RemoteCatalogManifest {
+  version: string;
+  builtAt: number;
+  issueCount: number;
+  seriesCount: number;
+  uncompressedBytes: number;
+  compressedBytes: number;
+  sha256: string;
+  fileName: string;
+  url: string;
+}
+
+export interface RecentReadingItem {
+  identifier: string;
+  current_page: number;
+  total_pages: number;
+  last_read_at: number;
+  title: string;
+  series_id: string;
+  series_name: string;
+  pub_year: number | null;
+  pub_month: number | null;
+}
+
+export interface ReaderManifest {
+  identifier: string;
+  title: string;
+  pageCount: number;
+  pages: Array<{ index: number; width: number; height: number; label: string }>;
+}
+
+async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers ?? {}),
+    },
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error((data as { error?: string }).error || `HTTP ${res.status}`);
+  }
+  return data as T;
+}
+
+function buildFilterParams(base: Record<string, string>, filters?: SearchFilters): string {
+  const qs = new URLSearchParams(base);
+  if (filters?.decade) qs.set('decade', filters.decade);
+  if (filters?.minIssues && filters.minIssues > 1) qs.set('minIssues', String(filters.minIssues));
+  if (filters?.topic) qs.set('topic', filters.topic);
+  if (filters?.country) qs.set('country', filters.country);
+  if (filters?.language) qs.set('language', filters.language);
+  if (filters?.publisher) qs.set('publisher', filters.publisher);
+  if (filters?.openOnly) qs.set('openOnly', '1');
+  return qs.toString();
+}
+
+export const api = {
+  getFeatured: () => apiJson<{ featured: FeaturedMagazine[] }>('/api/featured'),
+  getFilters: () => apiJson<AvailableFilters>('/api/filters'),
+  getSeriesList: (q = '', sort: 'popular' | 'name' | 'issues' | 'year' = 'popular', filters?: SearchFilters) =>
+    apiJson<{ series: Series[] }>(`/api/series?${buildFilterParams({ q, sort }, filters)}`),
+  getSeriesDetail: (id: string, hideRestricted = false, nameHint?: string) => {
+    const qs = new URLSearchParams({ hideRestricted: hideRestricted ? '1' : '0' });
+    if (nameHint) qs.set('name', nameHint);
+    return apiJson<{
+      series: Series;
+      timeline: SeriesTimeline;
+      progressMap: Record<string, { currentPage: number; totalPages: number }>;
+    }>(`/api/series/${encodeURIComponent(id)}?${qs.toString()}`);
+  },
+  discoverMagazines: (q: string, filters?: SearchFilters) =>
+    apiJson<{ magazines: DiscoveredMagazine[]; totalIssuesMatched: number }>(
+      `/api/discover?${buildFilterParams({ q }, filters)}`
+    ),
+  loadMagazine: (id: string, name?: string) =>
+    apiJson<{ seriesId: string; importedCount: number }>(
+      `/api/series/${encodeURIComponent(id)}/load`,
+      { method: 'POST', body: JSON.stringify({ name }) }
+    ),
+  reorganizeCatalog: () =>
+    apiJson<{ reorganizedIssues: number; seriesCount: number }>('/api/catalog/reorganize', {
+      method: 'POST',
+    }),
+  compactDatabase: () =>
+    apiJson<{ dbBytes: number; walBytes: number; totalBytes: number }>('/api/catalog/compact', {
+      method: 'POST',
+    }),
+  getSeriesGuide: (id: string) =>
+    apiJson<{ series: Series }>(`/api/series/${encodeURIComponent(id)}/guide`),
+  getMergeCandidates: (seriesId: string) =>
+    apiJson<{ candidates: Series[] }>(`/api/series/${encodeURIComponent(seriesId)}/merge-candidates`),
+  mergeSeries: (targetId: string, sourceIds: string[]) =>
+    apiJson<{ series: Series; movedIssuesCount: number }>(
+      `/api/series/${encodeURIComponent(targetId)}/merge`,
+      { method: 'POST', body: JSON.stringify({ sourceIds }) }
+    ),
+  updateSeriesSettings: (id: string, patch: { name?: string; cadence?: Cadence; timeline_mode?: TimelineMode }) =>
+    apiJson<{ series: Series }>(`/api/series/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  searchWiki: (seriesId: string, q: string) =>
+    apiJson<{ candidates: Array<{ title: string; snippet: string }> }>(
+      `/api/series/${encodeURIComponent(seriesId)}/wiki/search?q=${encodeURIComponent(q)}`
+    ),
+  updateSeriesWiki: (seriesId: string, body: { action: 'assign' | 'unlink' | 'refresh'; title?: string }) =>
+    apiJson<{ series: Series }>(`/api/series/${encodeURIComponent(seriesId)}/wiki`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  updateIssueOverride: (
+    identifier: string,
+    patch: {
+      pub_year?: number | null;
+      pub_month?: number | null;
+      pub_month_end?: number | null;
+      volume?: number | null;
+      issue_number?: number | null;
+      is_special?: boolean;
+      special_label?: string | null;
+    }
+  ) =>
+    apiJson<{ issue: Issue }>(`/api/issues/${encodeURIComponent(identifier)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  getRecentReading: () => apiJson<{ recent: RecentReadingItem[] }>('/api/reading/recent'),
+  getCatalogStatus: () => apiJson<CatalogStatus>('/api/catalog/status'),
+  saveCatalogSettings: (manifestUrl: string) =>
+    apiJson<{ manifestUrl: string }>('/api/catalog/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ manifestUrl }),
+    }),
+  checkCatalogUpdate: (manifestUrl?: string) =>
+    apiJson<{
+      manifestUrl: string;
+      currentVersion: string | null;
+      remote: RemoteCatalogManifest;
+      updateAvailable: boolean;
+    }>('/api/catalog/check', {
+      method: 'POST',
+      body: JSON.stringify({ manifestUrl }),
+    }),
+  applyCatalogUpdate: (manifestUrl?: string) =>
+    apiJson<{ version: string; issueCount: number; seriesCount: number }>('/api/catalog/update', {
+      method: 'POST',
+      body: JSON.stringify({ manifestUrl }),
+    }),
+  getReaderManifest: (identifier: string) =>
+    apiJson<{
+      manifest: ReaderManifest;
+      issue: Issue | null;
+      progress: { currentPage: number; totalPages: number; bookmarks: number[] };
+    }>(`/api/reader/${encodeURIComponent(identifier)}/manifest`),
+  saveReaderProgress: (
+    identifier: string,
+    body: { currentPage: number; totalPages: number; bookmarks?: number[] }
+  ) =>
+    apiJson<{ progress: { currentPage: number; totalPages: number; bookmarks: number[] } }>(
+      `/api/reader/${encodeURIComponent(identifier)}/progress`,
+      { method: 'PUT', body: JSON.stringify(body) }
+    ),
+};

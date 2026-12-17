@@ -1,0 +1,21 @@
+{
+  "name": "archive-reader",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently -n API,WEB -c yellow,cyan \"npm --prefix server run dev\" \"npm --prefix client run dev\"",
+    "build": "npm --prefix client run build && npm --prefix server run typecheck && npm --prefix builder run typecheck",
+    "test": "npm --prefix builder test && npm --prefix server test",
+    "typecheck": "npm --prefix builder run typecheck && npm --prefix server run typecheck && npm --prefix client run typecheck",
+    "start": "npm --prefix server start",
+    "builder:status": "npm --prefix builder run cli -- status",
+    "builder:sync": "npm --prefix builder run cli -- sync",
+    "builder:backfill": "npm --prefix builder run cli -- backfill",
+    "builder:reorganize": "npm --prefix builder run cli -- reorganize",
+    "builder:export": "npm --prefix builder run cli -- export"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}
