@@ -1,12 +1,13 @@
-import { BookOpen, Database, Search, X } from 'lucide-react';
-import type { CatalogStatus } from '../api';
+import { useEffect, useRef } from 'react';
+import { BookOpen, Database, Download, Loader2, Search, X } from 'lucide-react';
 
 interface TopBarProps {
   searchQuery: string;
   onSearchChange: (q: string) => void;
   onNavigateHome: () => void;
   onOpenCatalog: () => void;
-  catalogStatus: CatalogStatus | null;
+  catalogUpdating?: boolean;
+  onInstallApp?: () => void;
 }
 
 export function TopBar({
@@ -14,60 +15,129 @@ export function TopBar({
   onSearchChange,
   onNavigateHome,
   onOpenCatalog,
-  catalogStatus,
+  catalogUpdating = false,
+  onInstallApp,
 }: TopBarProps) {
+  const headerRef = useRef<HTMLElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  // Dismiss mobile keyboard when scrolling results outside the header
+  useEffect(() => {
+    let startY = 0;
+    let tracking = false;
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (document.activeElement !== inputRef.current) return;
+      if (headerRef.current && e.target instanceof Node && headerRef.current.contains(e.target)) {
+        tracking = false;
+        return;
+      }
+      startY = e.touches[0]?.clientY ?? 0;
+      tracking = true;
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (!tracking) return;
+      const y = e.touches[0]?.clientY ?? 0;
+      if (Math.abs(y - startY) > 10) {
+        tracking = false;
+        inputRef.current?.blur();
+      }
+    };
+
+    window.addEventListener('touchstart', onTouchStart, { passive: true });
+    window.addEventListener('touchmove', onTouchMove, { passive: true });
+    return () => {
+      window.removeEventListener('touchstart', onTouchStart);
+      window.removeEventListener('touchmove', onTouchMove);
+    };
+  }, []);
+
   return (
-    <header className="sticky top-0 z-30 border-b border-zinc-800/80 bg-[#0f1115]/90 backdrop-blur-md">
-      <div className="mx-auto flex max-w-7xl items-center gap-4 px-4 py-3 sm:px-6">
+    <header
+      ref={headerRef}
+      className="safe-top safe-x sticky top-0 z-30 border-b border-zinc-800/80 bg-[#0f1115]/90 backdrop-blur-md"
+    >
+      <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-3 px-4 py-3 sm:flex-nowrap sm:gap-4 sm:px-6">
         <button
           onClick={onNavigateHome}
-          className="flex items-center gap-2.5 text-left transition-opacity hover:opacity-90"
+          className="flex min-h-10 items-center gap-2.5 text-left transition-opacity hover:opacity-90"
         >
           <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-amber-500/15 text-amber-400 ring-1 ring-amber-500/30">
             <BookOpen className="h-5 w-5" />
           </div>
-          <div>
-            <div className="font-serif-display text-xl leading-none tracking-wide text-zinc-100">
-              ArchiveReader
-            </div>
-            <div className="text-[11px] font-medium tracking-wider text-zinc-500 uppercase">
-              Magazine Rack
-            </div>
+          <div className="font-serif-display text-xl leading-none tracking-wide text-zinc-100">
+            ArchiveReader
           </div>
         </button>
 
-        <div className="relative flex-1 max-w-xl ml-auto sm:ml-6">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            inputRef.current?.blur();
+          }}
+          className="relative order-last w-full sm:order-none sm:ml-6 sm:max-w-xl sm:flex-1"
+        >
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500" />
           <input
-            type="text"
+            ref={inputRef}
+            type="search"
+            enterKeyHint="search"
+            autoComplete="off"
+            autoCorrect="off"
+            spellCheck={false}
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
+            onFocus={() => {
+              if (window.scrollY > 0) {
+                window.scrollTo({ top: 0 });
+              }
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                inputRef.current?.blur();
+              }
+            }}
             placeholder="Search magazines (e.g. Star Trek, BYTE, Asimov, Omni)..."
-            className="w-full rounded-lg border border-zinc-800 bg-zinc-900/80 py-2 pl-9 pr-9 text-sm text-zinc-100 placeholder-zinc-500 outline-none transition focus:border-amber-500/60 focus:ring-2 focus:ring-amber-500/15"
+            className="min-h-10 w-full rounded-lg border border-zinc-800 bg-zinc-900/80 py-2 pl-9 pr-9 text-base text-zinc-100 placeholder-zinc-500 outline-none transition focus:border-amber-500/60 focus:ring-2 focus:ring-amber-500/15 sm:text-sm"
           />
           {searchQuery && (
             <button
+              type="button"
               onClick={() => onSearchChange('')}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-300"
+              className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-300"
               aria-label="Clear search"
             >
-              <X className="h-3.5 w-3.5" />
+              <X className="h-4 w-4" />
             </button>
           )}
-        </div>
+        </form>
 
-        <button
-          onClick={onOpenCatalog}
-          title="Catalog status & updates"
-          className="ml-auto flex items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-900/80 px-3 py-2 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:bg-zinc-800 hover:text-amber-300"
-        >
-          <Database className="h-3.5 w-3.5 text-zinc-400" />
-          <span className="hidden sm:inline">
-            {catalogStatus?.seriesCount
-              ? `${catalogStatus.seriesCount.toLocaleString()} Magazines`
-              : 'Catalog'}
-          </span>
-        </button>
+        <div className="ml-auto flex items-center gap-2">
+          {onInstallApp && (
+            <button
+              onClick={onInstallApp}
+              title="Install ArchiveReader App"
+              className="flex min-h-10 items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-2 text-xs font-medium text-amber-300 transition hover:bg-amber-500/25"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>Install</span>
+            </button>
+          )}
+
+          <button
+            onClick={onOpenCatalog}
+            title={catalogUpdating ? 'Updating catalog in background...' : 'Catalog status & updates'}
+            className="flex min-h-10 items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-900/80 px-3 py-2 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:bg-zinc-800 hover:text-amber-300"
+          >
+            {catalogUpdating ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-400" />
+            ) : (
+              <Database className="h-3.5 w-3.5 text-zinc-400" />
+            )}
+            <span className="hidden sm:inline">{catalogUpdating ? 'Updating...' : 'Catalog'}</span>
+          </button>
+        </div>
       </div>
     </header>
   );

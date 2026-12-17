@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, type CatalogStatus } from './api';
 import { CatalogUpdateModal } from './components/CatalogUpdateModal';
 import { HomePage } from './components/HomePage';
@@ -6,10 +6,15 @@ import { ReaderPage } from './components/ReaderPage';
 import { SeriesPage } from './components/SeriesPage';
 import { TopBar } from './components/TopBar';
 
+type BeforeInstallPromptEvent = Event & {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+};
+
 type Route =
   | { name: 'home' }
   | { name: 'series'; id: string; nameHint?: string }
-  | { name: 'read'; identifier: string };
+  | { name: 'read'; identifier: string; magazineName?: string };
 
 function parseLocation(): Route {
   const path = window.location.pathname;
@@ -22,7 +27,12 @@ function parseLocation(): Route {
     };
   }
   if (path.startsWith('/read/')) {
-    return { name: 'read', identifier: decodeURIComponent(path.slice('/read/'.length)) };
+    const params = new URLSearchParams(window.location.search);
+    return {
+      name: 'read',
+      identifier: decodeURIComponent(path.slice('/read/'.length)),
+      magazineName: params.get('name') ?? undefined,
+    };
   }
   return { name: 'home' };
 }
@@ -32,7 +42,50 @@ export function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [catalogStatus, setCatalogStatus] = useState<CatalogStatus | null>(null);
+  const [catalogUpdating, setCatalogUpdating] = useState(false);
   const [refreshTrigger, setRefreshTrigger] = useState(0);
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const autoUpdateRanRef = useRef(false);
+
+  useEffect(() => {
+    if (autoUpdateRanRef.current) return;
+    autoUpdateRanRef.current = true;
+
+    const conn = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
+    if (conn?.saveData) return;
+
+    void (async () => {
+      try {
+        const check = await api.checkCatalogUpdate();
+        if (!check.updateAvailable) return;
+        setCatalogUpdating(true);
+        await api.applyCatalogUpdate();
+        const fresh = await api.getCatalogStatus();
+        setCatalogStatus(fresh);
+        setRefreshTrigger((n) => n + 1);
+      } catch {
+        // Silent background check: ignore offline or transient errors
+      } finally {
+        setCatalogUpdating(false);
+      }
+    })();
+  }, []);
+
+  useEffect(() => {
+    const onBeforeInstallPrompt = (e: Event) => {
+      e.preventDefault();
+      setInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+    const onAppInstalled = () => {
+      setInstallPrompt(null);
+    };
+    window.addEventListener('beforeinstallprompt', onBeforeInstallPrompt);
+    window.addEventListener('appinstalled', onAppInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onBeforeInstallPrompt);
+      window.removeEventListener('appinstalled', onAppInstalled);
+    };
+  }, []);
 
   useEffect(() => {
     const onPopState = () => setRoute(parseLocation());
@@ -57,10 +110,25 @@ export function App() {
     navigate(nameHint ? `${base}?name=${encodeURIComponent(nameHint)}` : base);
   };
 
+  const openReader = (identifier: string, magazineName?: string) => {
+    const base = `/read/${encodeURIComponent(identifier)}`;
+    navigate(magazineName ? `${base}?name=${encodeURIComponent(magazineName)}` : base);
+  };
+
+  const handleInstallApp = async () => {
+    if (!installPrompt) return;
+    await installPrompt.prompt();
+    const choice = await installPrompt.userChoice;
+    if (choice.outcome === 'accepted') {
+      setInstallPrompt(null);
+    }
+  };
+
   if (route.name === 'read') {
     return (
       <ReaderPage
         identifier={route.identifier}
+        magazineName={route.magazineName}
         onBack={(seriesId) => {
           if (seriesId) {
             openSeries(seriesId);
@@ -89,15 +157,17 @@ export function App() {
           navigate('/');
         }}
         onOpenCatalog={() => setCatalogOpen(true)}
-        catalogStatus={catalogStatus}
+        catalogUpdating={catalogUpdating}
+        onInstallApp={installPrompt ? () => void handleInstallApp() : undefined}
       />
 
       {route.name === 'home' && (
         <HomePage
           searchQuery={searchQuery}
           refreshTrigger={refreshTrigger}
+          catalogStatus={catalogStatus}
           onOpenSeries={openSeries}
-          onOpenReader={(identifier) => navigate(`/read/${encodeURIComponent(identifier)}`)}
+          onOpenReader={openReader}
         />
       )}
 
@@ -106,7 +176,7 @@ export function App() {
           seriesId={route.id}
           nameHint={route.nameHint}
           onBack={() => navigate('/')}
-          onOpenReader={(identifier) => navigate(`/read/${encodeURIComponent(identifier)}`)}
+          onOpenReader={openReader}
         />
       )}
 

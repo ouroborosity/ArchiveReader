@@ -56,6 +56,7 @@ export function getCatalogInfo(): {
   lastFullSyncDate: string | null;
   issueCount: number;
   seriesCount: number;
+  seriesCountOver5: number;
   dbSizeBytes: number;
 } {
   const db = getCatalogDb();
@@ -68,6 +69,7 @@ export function getCatalogInfo(): {
       lastFullSyncDate: null,
       issueCount: 0,
       seriesCount: 0,
+      seriesCountOver5: 0,
       dbSizeBytes: 0,
     };
   }
@@ -87,6 +89,9 @@ export function getCatalogInfo(): {
   const ser = db.prepare('SELECT COUNT(*) as cnt FROM series WHERE issue_count > 0').get() as {
     cnt: number;
   };
+  const serOver5 = db.prepare('SELECT COUNT(*) as cnt FROM series WHERE issue_count > 5').get() as {
+    cnt: number;
+  };
   const builtAtRaw = getMeta('catalog_built_at') ?? getMeta('scrape_last_at');
 
   return {
@@ -96,6 +101,7 @@ export function getCatalogInfo(): {
     lastFullSyncDate: getMeta('last_full_sync_date'),
     issueCount: iss?.cnt ?? 0,
     seriesCount: ser?.cnt ?? 0,
+    seriesCountOver5: serOver5?.cnt ?? 0,
     dbSizeBytes,
   };
 }

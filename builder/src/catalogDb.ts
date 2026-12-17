@@ -117,6 +117,12 @@ db.exec(`
     target_series_id TEXT NOT NULL,
     created_at INTEGER NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS unpacked_packs (
+    identifier TEXT PRIMARY KEY,
+    subfile_count INTEGER NOT NULL DEFAULT 0,
+    checked_at INTEGER NOT NULL
+  );
 `);
 
 export function toSortName(name: string): string {
@@ -473,4 +479,79 @@ export function compactDatabase(): { dbBytes: number; walBytes: number; totalByt
     PRAGMA wal_checkpoint(TRUNCATE);
   `);
   return getDbSizeBytes();
+}
+
+export function isPackChecked(identifier: string): boolean {
+  const row = db
+    .prepare('SELECT identifier FROM unpacked_packs WHERE identifier = ?')
+    .get(identifier) as { identifier: string } | undefined;
+  return Boolean(row);
+}
+
+export function markPackChecked(identifier: string, subfileCount: number): void {
+  db.prepare(
+    `INSERT INTO unpacked_packs (identifier, subfile_count, checked_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT(identifier) DO UPDATE SET
+       subfile_count = excluded.subfile_count,
+       checked_at = excluded.checked_at`
+  ).run(identifier, subfileCount, Date.now());
+}
+
+export function deleteIssueById(identifier: string): void {
+  db.prepare('DELETE FROM issues WHERE identifier = ?').run(identifier);
+}
+
+export interface PackCandidateRow {
+  identifier: string;
+  series_id: string;
+  title: string;
+  downloads: number;
+  access_restricted: number;
+  collections_json: string;
+}
+
+export function getPackCandidates(opts: {
+  id?: string;
+  limit?: number;
+  force?: boolean;
+} = {}): PackCandidateRow[] {
+  if (opts.id) {
+    const row = db
+      .prepare(
+        `SELECT identifier, series_id, title, downloads, access_restricted, collections_json
+         FROM issues WHERE identifier = ?`
+      )
+      .get(opts.id) as PackCandidateRow | undefined;
+    return row ? [row] : [];
+  }
+
+  const checkedClause = opts.force
+    ? ''
+    : 'AND i.identifier NOT IN (SELECT identifier FROM unpacked_packs)';
+  const limitClause =
+    opts.limit && Number.isFinite(opts.limit) && opts.limit > 0
+      ? `LIMIT ${Math.floor(opts.limit)}`
+      : '';
+
+  return db
+    .prepare(
+      `SELECT i.identifier, i.series_id, i.title, i.downloads, i.access_restricted, i.collections_json
+       FROM issues i
+       LEFT JOIN series s ON s.id = i.series_id
+       WHERE i.identifier NOT LIKE '%/%'
+         AND (
+           i.collections_json LIKE '%magazine_packs%'
+           OR s.ia_collection = 'magazine_packs'
+           OR lower(i.title) LIKE '%collection%'
+           OR lower(i.title) LIKE '%archive%'
+           OR lower(i.title) LIKE '%pack%'
+           OR lower(i.title) LIKE '%complete%'
+           OR lower(i.title) LIKE '%bundle%'
+         )
+         ${checkedClause}
+       ORDER BY i.downloads DESC
+       ${limitClause}`
+    )
+    .all() as unknown as PackCandidateRow[];
 }

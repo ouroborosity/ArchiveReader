@@ -21,6 +21,10 @@ export interface ReaderManifest {
   pages: ReaderPage[];
 }
 
+export function encodeIIIFIdentifier(identifier: string): string {
+  return encodeURIComponent(identifier);
+}
+
 function safeId(identifier: string): string {
   return identifier.replace(/[^a-zA-Z0-9._-]/g, '_');
 }
@@ -35,7 +39,7 @@ export async function getReaderManifest(identifier: string): Promise<ReaderManif
     }
   }
 
-  const url = `https://iiif.archive.org/iiif/${encodeURIComponent(identifier)}/manifest.json`;
+  const url = `https://iiif.archive.org/iiif/${encodeIIIFIdentifier(identifier)}/manifest.json`;
   const res = await fetchWithRetry(url, {
     headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' },
     signal: AbortSignal.timeout(20_000),
@@ -143,7 +147,7 @@ export async function fetchPageImage(
     // fallback to legacy URL pattern
   }
 
-  const iiifId = `${encodeURIComponent(identifier)}$${pageIndex}`;
+  const iiifId = `${encodeIIIFIdentifier(identifier)}$${pageIndex}`;
   const urls = [
     ...(serviceId ? [`${serviceId}/full/${clampedWidth},/0/default.jpg`, `${serviceId}/full/max/0/default.jpg`] : []),
     `https://iiif.archive.org/iiif/${iiifId}/full/${clampedWidth},/0/default.jpg`,
@@ -177,7 +181,39 @@ export async function fetchCoverImage(
     return { buffer: fs.readFileSync(cachePath), contentType: 'image/jpeg' };
   }
 
-  const url = `https://archive.org/services/img/${encodeURIComponent(identifier)}`;
+  if (identifier.includes('/')) {
+    const iiifPage0Url = `https://iiif.archive.org/iiif/${encodeIIIFIdentifier(identifier)}$0/full/360,/0/default.jpg`;
+    try {
+      const res = await coverSemaphore.run(() =>
+        fetchWithRetry(iiifPage0Url, {
+          headers: { 'User-Agent': USER_AGENT },
+          redirect: 'follow',
+          signal: AbortSignal.timeout(15_000),
+        })
+      );
+      if (res.ok) {
+        const buffer = Buffer.from(await res.arrayBuffer());
+        fs.writeFileSync(cachePath, buffer);
+        return {
+          buffer,
+          contentType: res.headers.get('content-type') || 'image/jpeg',
+        };
+      }
+    } catch {
+      // fall through to manifest-resolved page 0
+    }
+
+    try {
+      const page0 = await fetchPageImage(identifier, 0, 360);
+      fs.writeFileSync(cachePath, page0.buffer);
+      return page0;
+    } catch {
+      // fall through to parent pack cover
+    }
+  }
+
+  const rootIdentifier = identifier.split('/')[0];
+  const url = `https://archive.org/services/img/${encodeURIComponent(rootIdentifier)}`;
   const res = await coverSemaphore.run(() =>
     fetchWithRetry(url, {
       headers: { 'User-Agent': USER_AGENT },

@@ -34,6 +34,7 @@ const UMBRELLA_COLLECTIONS = new Set([
   'bostonpubliclibrary',
   'library_of_congress',
   'cinemamagazinesmisc',
+  'magazine_packs',
 ]);
 
 const MONTH_MAP: Record<string, number> = {

@@ -140,7 +140,7 @@ export function CatalogUpdateModal({
             type="text"
             value={manifestUrl}
             onChange={(e) => setManifestUrl(e.target.value)}
-            placeholder="https://.../catalog-manifest.json"
+            placeholder="https://github.com/ouroborosity/ArchiveReader/releases/download/catalog-latest/catalog-manifest.json"
             className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 font-mono-code text-xs text-zinc-100 outline-none focus:border-amber-500"
           />
         </div>

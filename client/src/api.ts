@@ -185,6 +185,7 @@ export interface CatalogStatus {
   lastFullSyncDate: string | null;
   issueCount: number;
   seriesCount: number;
+  seriesCountOver5: number;
   dbSizeBytes: number;
   manifestUrl: string;
 }

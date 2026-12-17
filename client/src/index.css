@@ -1,10 +1,27 @@
 @import "tailwindcss";
 
 @layer base {
+  html,
+  body {
+    -webkit-tap-highlight-color: transparent;
+  }
+
   body {
     font-family: 'Inter', system-ui, -apple-system, sans-serif;
     background-color: #0f1115;
     color: #f4f4f5;
+  }
+
+  button,
+  a,
+  input,
+  select {
+    touch-action: manipulation;
+  }
+
+  input[type='search']::-webkit-search-cancel-button {
+    -webkit-appearance: none;
+    appearance: none;
   }
 
   .font-serif-display {
@@ -14,6 +31,19 @@
   .font-mono-code {
     font-family: 'JetBrains Mono', ui-monospace, monospace;
   }
+}
+
+.safe-top {
+  padding-top: env(safe-area-inset-top);
+}
+
+.safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+.safe-x {
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
 }
 
 /* Custom subtle scrollbars */

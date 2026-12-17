@@ -77,7 +77,8 @@ The `builder/` package is standalone so end-user apps never need to scrape Inter
 
 ```bash
 npm run builder:status      # Show catalog stats, version, and DB size
-npm run builder:sync        # Incremental sync (or full scrape on first run; pass -- --full to force)
+npm run builder:sync        # Incremental sync + unpack multi-issue packs + reorganize + compact (pass -- --full to force)
+npm run builder:unpack      # Standalone/targeted pack unpacking (e.g. -- --id=OMNI197908 or -- --limit=100)
 npm run builder:backfill    # Backfill Topic, Language, and Publisher metadata across all issues
 npm run builder:reorganize  # Re-parse titles, fold stragglers, and compact catalog.db
 npm run builder:export      # Compact, gzip to data/releases/catalog.db.gz, and write catalog-manifest.json

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import zlib from 'node:zlib';
 import { closeCatalogDb, getCatalogInfo, reloadCatalogDb } from './catalogReader.js';
-import { CATALOG_DB_PATH, RELEASES_DIR } from './paths.js';
+import { CATALOG_DB_PATH } from './paths.js';
 import { fetchWithRetry } from './services/rateLimit.js';
 import { getAppSetting } from './userDb.js';
 
@@ -20,11 +20,14 @@ export interface RemoteCatalogManifest {
   url: string;
 }
 
+export const DEFAULT_CATALOG_MANIFEST_URL =
+  'https://github.com/ouroborosity/ArchiveReader/releases/download/catalog-latest/catalog-manifest.json';
+
 export function getConfiguredManifestUrl(): string {
   return (
     getAppSetting('catalog_manifest_url') ||
     process.env.CATALOG_MANIFEST_URL ||
-    path.join(RELEASES_DIR, 'catalog-manifest.json')
+    DEFAULT_CATALOG_MANIFEST_URL
   );
 }
 
@@ -64,7 +67,28 @@ export async function checkForCatalogUpdate(overrideUrl?: string): Promise<{
   };
 }
 
-export async function applyCatalogUpdate(overrideUrl?: string): Promise<{
+let activeUpdatePromise: Promise<{
+  version: string;
+  issueCount: number;
+  seriesCount: number;
+}> | null = null;
+
+export function applyCatalogUpdate(overrideUrl?: string): Promise<{
+  version: string;
+  issueCount: number;
+  seriesCount: number;
+}> {
+  if (activeUpdatePromise) {
+    return activeUpdatePromise;
+  }
+
+  activeUpdatePromise = runCatalogUpdate(overrideUrl).finally(() => {
+    activeUpdatePromise = null;
+  });
+  return activeUpdatePromise;
+}
+
+async function runCatalogUpdate(overrideUrl?: string): Promise<{
   version: string;
   issueCount: number;
   seriesCount: number;

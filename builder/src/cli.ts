@@ -8,6 +8,7 @@ import {
 } from './catalogDb.js';
 import { exportCatalogRelease } from './export.js';
 import { runScrape } from './scrape.js';
+import { runUnpackPacks } from './unpack.js';
 
 const args = process.argv.slice(2);
 const command = args[0] ?? 'status';
@@ -67,9 +68,18 @@ async function main() {
       await exportCatalogRelease({ baseUrl });
       break;
     }
+    case 'unpack': {
+      const idArg = args.find((a) => a.startsWith('--id='));
+      const limitArg = args.find((a) => a.startsWith('--limit='));
+      const id = idArg ? idArg.slice('--id='.length) : undefined;
+      const limit = limitArg ? Number(limitArg.slice('--limit='.length)) : undefined;
+      const force = args.includes('--force');
+      await runUnpackPacks({ id, limit, force });
+      break;
+    }
     default: {
       console.error(
-        `Unknown command "${command}". Available: status | migrate | sync [--full] [--reset] | backfill | reorganize | compact | export [--base-url=URL]`
+        `Unknown command "${command}". Available: status | migrate | sync [--full] [--reset] | backfill | unpack [--id=ID] [--limit=N] [--force] | reorganize | compact | export [--base-url=URL]`
       );
       process.exit(1);
     }

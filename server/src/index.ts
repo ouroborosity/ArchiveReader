@@ -42,6 +42,14 @@ import {
 
 const app = new Hono();
 
+function decodeParam(val: string): string {
+  try {
+    return decodeURIComponent(val);
+  } catch {
+    return val;
+  }
+}
+
 app.get('/api/health', (c) => {
   return c.json({ ok: true, time: Date.now() });
 });
@@ -255,7 +263,7 @@ app.put('/api/series/:id/wiki', async (c) => {
 });
 
 app.patch('/api/issues/:identifier', async (c) => {
-  const identifier = c.req.param('identifier');
+  const identifier = decodeParam(c.req.param('identifier'));
   const existing = getIssueById(identifier);
   if (!existing) return c.json({ error: 'Issue not found' }, 404);
 
@@ -335,7 +343,7 @@ app.get('/api/reading/recent', (c) => {
 });
 
 app.get('/api/reader/:identifier/manifest', async (c) => {
-  const identifier = c.req.param('identifier');
+  const identifier = decodeParam(c.req.param('identifier'));
   const issue = getIssueById(identifier);
   const progress = getReadingProgress(identifier);
 
@@ -365,7 +373,7 @@ app.get('/api/reader/:identifier/manifest', async (c) => {
 });
 
 app.get('/api/reader/:identifier/page/:pageIndex', async (c) => {
-  const identifier = c.req.param('identifier');
+  const identifier = decodeParam(c.req.param('identifier'));
   const pageIndex = Number(c.req.param('pageIndex'));
   const width = Number(c.req.query('w') ?? '1200') || 1200;
 
@@ -385,7 +393,7 @@ app.get('/api/reader/:identifier/page/:pageIndex', async (c) => {
 });
 
 app.put('/api/reader/:identifier/progress', async (c) => {
-  const identifier = c.req.param('identifier');
+  const identifier = decodeParam(c.req.param('identifier'));
   const body = (await c.req.json()) as {
     currentPage: number;
     totalPages: number;
@@ -407,7 +415,7 @@ app.put('/api/reader/:identifier/progress', async (c) => {
 });
 
 app.get('/api/img/:identifier', async (c) => {
-  const identifier = c.req.param('identifier');
+  const identifier = decodeParam(c.req.param('identifier'));
   try {
     const { buffer, contentType } = await fetchCoverImage(identifier);
     return c.body(new Uint8Array(buffer), 200, {
@@ -430,5 +438,6 @@ if (fs.existsSync(clientDist)) {
 }
 
 const port = Number(process.env.PORT ?? 3001);
-console.log(`ArchiveReader API listening on http://127.0.0.1:${port}`);
-serve({ fetch: app.fetch, port, hostname: '127.0.0.1' });
+const host = process.env.HOST ?? '127.0.0.1';
+console.log(`ArchiveReader API listening on http://${host}:${port}`);
+serve({ fetch: app.fetch, port, hostname: host });

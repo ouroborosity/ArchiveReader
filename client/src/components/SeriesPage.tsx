@@ -33,10 +33,11 @@ interface SeriesPageProps {
   seriesId: string;
   nameHint?: string;
   onBack: () => void;
-  onOpenReader: (identifier: string) => void;
+  onOpenReader: (identifier: string, magazineName?: string) => void;
 }
 
 export function SeriesPage({ seriesId, nameHint, onBack, onOpenReader }: SeriesPageProps) {
+  const openIssue = (identifier: string) => onOpenReader(identifier, series?.name);
   const [series, setSeries] = useState<Series | null>(null);
   const [timeline, setTimeline] = useState<SeriesTimeline | null>(null);
   const [progressMap, setProgressMap] = useState<
@@ -218,7 +219,7 @@ export function SeriesPage({ seriesId, nameHint, onBack, onOpenReader }: SeriesP
       : null;
 
   return (
-    <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 space-y-8">
+    <main className="safe-bottom mx-auto max-w-7xl px-4 py-6 sm:px-6 space-y-8">
       {/* Top Breadcrumb */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <button
@@ -607,7 +608,7 @@ export function SeriesPage({ seriesId, nameHint, onBack, onOpenReader }: SeriesP
                                 <div
                                   key={`d-${dm.month}-${d.day}`}
                                   title={`${dm.label} ${d.day} — Not in archive`}
-                                  className={`flex h-7 items-center justify-center rounded font-mono-code text-[11px] ${
+                                  className={`flex h-9 items-center justify-center rounded font-mono-code text-[11px] sm:h-7 ${
                                     showGaps
                                       ? 'border border-dashed border-zinc-800/90 bg-zinc-900/40 text-zinc-600'
                                       : 'text-zinc-800'
@@ -629,10 +630,10 @@ export function SeriesPage({ seriesId, nameHint, onBack, onOpenReader }: SeriesP
                                       scans: d.scans,
                                     });
                                   } else {
-                                    onOpenReader(d.primary.identifier);
+                                    openIssue(d.primary.identifier);
                                   }
                                 }}
-                                className="relative flex h-7 items-center justify-center rounded bg-amber-500/85 font-mono-code text-[11px] font-semibold text-zinc-950 transition hover:bg-amber-400"
+                                className="relative flex h-9 items-center justify-center rounded bg-amber-500/85 font-mono-code text-[11px] font-semibold text-zinc-950 transition hover:bg-amber-400 sm:h-7"
                               >
                                 {d.day}
                                 {d.scans.length > 1 && (
@@ -683,7 +684,7 @@ export function SeriesPage({ seriesId, nameHint, onBack, onOpenReader }: SeriesP
                           label={slot.label}
                           scans={slot.scans}
                           progress={progressMap[slot.primary.identifier]}
-                          onOpenReader={onOpenReader}
+                          onOpenReader={openIssue}
                           onPickScan={() => setScanPicker({ label: slot.label, scans: slot.scans })}
                           onEdit={() => openIssueEditor(slot.primary)}
                         />
@@ -707,7 +708,7 @@ export function SeriesPage({ seriesId, nameHint, onBack, onOpenReader }: SeriesP
                           label={iss.special_label ?? String(yr.year)}
                           scans={[iss]}
                           progress={progressMap[iss.identifier]}
-                          onOpenReader={onOpenReader}
+                          onOpenReader={openIssue}
                           onEdit={() => openIssueEditor(iss)}
                         />
                       ))}
@@ -718,7 +719,7 @@ export function SeriesPage({ seriesId, nameHint, onBack, onOpenReader }: SeriesP
                           label={String(yr.year)}
                           scans={entry.scans}
                           progress={progressMap[entry.primary.identifier]}
-                          onOpenReader={onOpenReader}
+                          onOpenReader={openIssue}
                           onPickScan={
                             entry.scans.length > 1
                               ? () =>
@@ -779,7 +780,7 @@ export function SeriesPage({ seriesId, nameHint, onBack, onOpenReader }: SeriesP
                 label={`Issue #${slot.issueNumber}`}
                 scans={slot.scans}
                 progress={progressMap[slot.primary.identifier]}
-                onOpenReader={onOpenReader}
+                onOpenReader={openIssue}
                 onPickScan={() =>
                   setScanPicker({ label: `Issue #${slot.issueNumber}`, scans: slot.scans })
                 }
@@ -832,7 +833,7 @@ export function SeriesPage({ seriesId, nameHint, onBack, onOpenReader }: SeriesP
                       Tag Date
                     </button>
                     <button
-                      onClick={() => onOpenReader(iss.identifier)}
+                      onClick={() => openIssue(iss.identifier)}
                       className="rounded border border-zinc-700 px-2 py-1 text-[11px] text-zinc-300 hover:text-white"
                     >
                       Read
@@ -853,7 +854,7 @@ export function SeriesPage({ seriesId, nameHint, onBack, onOpenReader }: SeriesP
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="flex max-h-[85vh] w-full max-w-md flex-col rounded-2xl border border-zinc-800 bg-[#171a21] p-5 shadow-2xl"
+            className="flex max-h-[90dvh] w-full max-w-md flex-col rounded-2xl border border-zinc-800 bg-[#171a21] p-5 shadow-2xl"
           >
             <div className="flex shrink-0 items-center justify-between gap-3">
               <h3 className="truncate text-base font-semibold text-zinc-100">
@@ -880,7 +881,7 @@ export function SeriesPage({ seriesId, nameHint, onBack, onOpenReader }: SeriesP
                     key={scan.identifier}
                     onClick={() => {
                       setScanPicker(null);
-                      onOpenReader(scan.identifier);
+                      openIssue(scan.identifier);
                     }}
                     className="flex w-full items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-900/70 p-3 text-left hover:border-amber-500/50"
                   >
@@ -908,7 +909,7 @@ export function SeriesPage({ seriesId, nameHint, onBack, onOpenReader }: SeriesP
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="max-h-[85vh] w-full max-w-md overflow-y-auto rounded-2xl border border-zinc-800 bg-[#171a21] p-5 shadow-2xl"
+            className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-zinc-800 bg-[#171a21] p-5 shadow-2xl"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-base font-semibold text-zinc-100">Edit Issue Placement</h3>
@@ -1000,7 +1001,7 @@ export function SeriesPage({ seriesId, nameHint, onBack, onOpenReader }: SeriesP
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="max-h-[85vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-zinc-800 bg-[#171a21] p-5 shadow-2xl"
+            className="max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-2xl border border-zinc-800 bg-[#171a21] p-5 shadow-2xl"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-base font-semibold text-zinc-100">
@@ -1162,7 +1163,7 @@ function IssueCard({
           <button
             onClick={onEdit}
             title="Edit date / issue number"
-            className="rounded p-1 text-zinc-500 opacity-0 transition hover:bg-zinc-800 hover:text-zinc-200 group-hover:opacity-100"
+            className="rounded p-1.5 text-zinc-400 opacity-80 transition hover:bg-zinc-800 hover:text-zinc-200 sm:text-zinc-500 sm:opacity-0 sm:group-hover:opacity-100"
           >
             <Edit3 className="h-3 w-3" />
           </button>

@@ -4,12 +4,14 @@ import {
   getCatalogCounts,
   getSyncState,
   refreshAllSeriesStats,
+  reorganizeCatalog,
   setSyncState,
   upsertIssues,
 } from './catalogDb.js';
 import { parseIAItem } from './parser.js';
 import { fetchWithRetry, sleep } from './rateLimit.js';
 import type { RawIAItem } from './types.js';
+import { runUnpackPacks } from './unpack.js';
 
 const USER_AGENT = 'ArchiveReaderBuilder/1.0 (https://localhost; catalog builder)';
 
@@ -117,7 +119,24 @@ export async function runScrape(opts: {
     await sleep(1500);
   }
 
-  if (importedThisRun > 0) {
+  if (mode !== 'backfill') {
+    const unpackRes = await runUnpackPacks();
+    if (importedThisRun > 0 || unpackRes.unpackedPacks > 0) {
+      console.log('[builder] Re-organizing & refreshing FTS5 index...');
+      reorganizeCatalog();
+      console.log('[builder] Compacting catalog.db...');
+      const size = compactDatabase();
+      const counts = getCatalogCounts();
+      console.log(
+        `[builder] Done: ${counts.issueCount.toLocaleString()} issues across ${counts.seriesCount.toLocaleString()} magazines (${(
+          size.totalBytes /
+          (1024 * 1024)
+        ).toFixed(1)} MB)`
+      );
+    } else {
+      console.log('[builder] No new items or packs found.');
+    }
+  } else if (importedThisRun > 0) {
     console.log('[builder] Refreshing series stats & FTS5 index...');
     refreshAllSeriesStats();
     console.log('[builder] Compacting catalog.db...');

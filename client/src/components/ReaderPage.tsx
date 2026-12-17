@@ -20,26 +20,87 @@ import { api, type Issue, type ReaderManifest } from '../api';
 
 interface ReaderPageProps {
   identifier: string;
+  magazineName?: string;
   onBack: (seriesId?: string) => void;
 }
 
 type ViewMode = 'spread' | 'single' | 'scroll';
 
-export function ReaderPage({ identifier, onBack }: ReaderPageProps) {
+export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps) {
   const [manifest, setManifest] = useState<ReaderManifest | null>(null);
   const [issue, setIssue] = useState<Issue | null>(null);
   const [loading, setLoading] = useState(true);
+  const [coverFailed, setCoverFailed] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [currentPage, setCurrentPage] = useState(0);
   const [bookmarks, setBookmarks] = useState<number[]>([]);
-  const [viewMode, setViewMode] = useState<ViewMode>('spread');
+  const [viewMode, setViewMode] = useState<ViewMode>(() =>
+    typeof window !== 'undefined' && window.innerWidth < 768 ? 'single' : 'spread'
+  );
+  const [isCompactViewport, setIsCompactViewport] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 768 : false
+  );
   const [coverOffset, setCoverOffset] = useState(true);
   const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [chromeVisible, setChromeVisible] = useState(true);
   const [showFilmstrip, setShowFilmstrip] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const touchStateRef = useRef<{
+    mode: 'none' | 'pan' | 'swipe' | 'pinch';
+    startX: number;
+    startY: number;
+    lastX: number;
+    lastY: number;
+    startPanX: number;
+    startPanY: number;
+    startTime: number;
+    moved: boolean;
+    pinchStartDist: number;
+    pinchStartZoom: number;
+  }>({
+    mode: 'none',
+    startX: 0,
+    startY: 0,
+    lastX: 0,
+    lastY: 0,
+    startPanX: 0,
+    startPanY: 0,
+    startTime: 0,
+    moved: false,
+    pinchStartDist: 0,
+    pinchStartZoom: 1,
+  });
+  const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
+  const singleTapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastTouchTimeRef = useRef(0);
+
+  useEffect(() => {
+    const onResize = () => setIsCompactViewport(window.innerWidth < 768);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  useEffect(() => {
+    setPan({ x: 0, y: 0 });
+    setCoverFailed(false);
+  }, [currentPage, viewMode, identifier]);
+
+  useEffect(() => {
+    if (zoom <= 1.05) {
+      setPan({ x: 0, y: 0 });
+    }
+  }, [zoom]);
+
+  useEffect(() => {
+    return () => {
+      if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -110,7 +171,13 @@ export function ReaderPage({ identifier, onBack }: ReaderPageProps) {
     return [];
   }, [manifest, viewMode, coverOffset, currentPage]);
 
-  const requestedWidth = zoom > 1.3 ? 2000 : 1200;
+  const requestedWidth = isCompactViewport
+    ? zoom > 1.3
+      ? 1600
+      : 900
+    : zoom > 1.3
+    ? 2000
+    : 1200;
 
   // Prefetch next 3 pages & previous 1 page
   useEffect(() => {
@@ -206,16 +273,31 @@ export function ReaderPage({ identifier, onBack }: ReaderPageProps) {
 
   if (loading) {
     return (
-      <div className="flex h-screen flex-col items-center justify-center bg-[#0b0d10] text-zinc-300">
-        <Loader2 className="h-8 w-8 animate-spin text-amber-400" />
-        <p className="mt-3 text-sm">Loading IIIF page manifest...</p>
+      <div className="flex h-dvh flex-col items-center justify-center bg-[#0b0d10] px-6 text-center text-zinc-300">
+        <p className="text-xs font-medium tracking-wider text-zinc-400 uppercase">
+          Opening your issue of:
+        </p>
+        {magazineName && (
+          <h2 className="mt-1.5 font-serif-display text-2xl tracking-wide text-zinc-100 sm:text-3xl">
+            {magazineName}
+          </h2>
+        )}
+        {!coverFailed && (
+          <img
+            src={`/api/img/${encodeURIComponent(identifier)}`}
+            alt={magazineName ?? 'Issue cover'}
+            onError={() => setCoverFailed(true)}
+            className="mt-5 h-64 w-auto max-w-[220px] rounded-xl bg-zinc-900 object-contain shadow-2xl ring-1 ring-zinc-800 sm:h-72"
+          />
+        )}
+        <Loader2 className="mt-5 h-5 w-5 animate-spin text-amber-400" />
       </div>
     );
   }
 
   if (error || !manifest) {
     return (
-      <div className="flex h-screen flex-col items-center justify-center bg-[#0b0d10] px-6 text-center">
+      <div className="flex h-dvh flex-col items-center justify-center bg-[#0b0d10] px-6 text-center">
         <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-500/15 text-amber-400">
           <Lock className="h-6 w-6" />
         </div>
@@ -233,7 +315,7 @@ export function ReaderPage({ identifier, onBack }: ReaderPageProps) {
             Go Back
           </button>
           <a
-            href={`https://archive.org/details/${encodeURIComponent(identifier)}`}
+            href={`https://archive.org/details/${identifier.split('/').map(encodeURIComponent).join('/')}`}
             target="_blank"
             rel="noreferrer"
             className="flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2 text-sm font-semibold text-zinc-950 hover:bg-amber-400"
@@ -247,147 +329,318 @@ export function ReaderPage({ identifier, onBack }: ReaderPageProps) {
   }
 
   const isBookmarked = bookmarks.includes(currentPage);
+  const canFullscreen = typeof document !== 'undefined' && document.fullscreenEnabled;
+
+  const getTouchDist = (t1: React.Touch, t2: React.Touch) =>
+    Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+
+  const handleStageTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    lastTouchTimeRef.current = Date.now();
+    if (e.touches.length === 2) {
+      const dist = getTouchDist(e.touches[0], e.touches[1]);
+      touchStateRef.current = {
+        ...touchStateRef.current,
+        mode: 'pinch',
+        moved: true,
+        pinchStartDist: dist || 1,
+        pinchStartZoom: zoom,
+      };
+      return;
+    }
+
+    if (e.touches.length === 1) {
+      const t = e.touches[0];
+      touchStateRef.current = {
+        mode: zoom > 1.05 ? 'pan' : 'swipe',
+        startX: t.clientX,
+        startY: t.clientY,
+        lastX: t.clientX,
+        lastY: t.clientY,
+        startPanX: pan.x,
+        startPanY: pan.y,
+        startTime: Date.now(),
+        moved: false,
+        pinchStartDist: 0,
+        pinchStartZoom: zoom,
+      };
+    }
+  };
+
+  const handleStageTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    const state = touchStateRef.current;
+    if (e.touches.length === 2 && state.mode === 'pinch') {
+      const dist = getTouchDist(e.touches[0], e.touches[1]);
+      const nextZoom = Math.min(3, Math.max(1, state.pinchStartZoom * (dist / state.pinchStartDist)));
+      setZoom(Number(nextZoom.toFixed(2)));
+      return;
+    }
+
+    if (e.touches.length === 1) {
+      const t = e.touches[0];
+      const dx = t.clientX - state.startX;
+      const dy = t.clientY - state.startY;
+      if (Math.hypot(dx, dy) >= 10) {
+        state.moved = true;
+      }
+      state.lastX = t.clientX;
+      state.lastY = t.clientY;
+
+      if (state.mode === 'pan' && zoom > 1.05) {
+        setPan({
+          x: state.startPanX + dx,
+          y: state.startPanY + dy,
+        });
+      }
+    }
+  };
+
+  const handleStageTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    lastTouchTimeRef.current = Date.now();
+    const state = touchStateRef.current;
+
+    if (state.mode === 'pinch') {
+      if (e.touches.length < 2) {
+        state.mode = 'none';
+      }
+      return;
+    }
+
+    const dx = state.lastX - state.startX;
+    const dy = state.lastY - state.startY;
+    const elapsed = Date.now() - state.startTime;
+
+    if (state.mode === 'swipe' && zoom <= 1.05 && Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+      if (dx < 0) goNext();
+      else goPrev();
+      state.mode = 'none';
+      return;
+    }
+
+    // Tap / Double-tap
+    if (!state.moved && elapsed < 300) {
+      const now = Date.now();
+      const prevTap = lastTapRef.current;
+      const tapX = state.startX;
+      const tapY = state.startY;
+
+      if (prevTap && now - prevTap.time < 300 && Math.hypot(tapX - prevTap.x, tapY - prevTap.y) < 40) {
+        if (singleTapTimerRef.current) {
+          clearTimeout(singleTapTimerRef.current);
+          singleTapTimerRef.current = null;
+        }
+        lastTapRef.current = null;
+        setZoom((z) => (z > 1.05 ? 1 : 2));
+        setPan({ x: 0, y: 0 });
+      } else {
+        lastTapRef.current = { time: now, x: tapX, y: tapY };
+        if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
+        const rect = stageRef.current?.getBoundingClientRect();
+        singleTapTimerRef.current = setTimeout(() => {
+          singleTapTimerRef.current = null;
+          if (zoom > 1.05 || !rect) {
+            setChromeVisible((v) => !v);
+            return;
+          }
+          const relX = (tapX - rect.left) / Math.max(1, rect.width);
+          if (relX < 0.25) {
+            goPrev();
+          } else if (relX > 0.75) {
+            goNext();
+          } else {
+            setChromeVisible((v) => !v);
+          }
+        }, 240);
+      }
+    }
+
+    state.mode = 'none';
+  };
 
   return (
-    <div ref={containerRef} className="flex h-screen flex-col bg-[#0a0c0f] text-zinc-100">
+    <div
+      ref={containerRef}
+      className="flex h-dvh flex-col overflow-hidden overscroll-none select-none bg-[#0a0c0f] text-zinc-100"
+    >
       {/* Reader Top Bar */}
-      <header className="flex shrink-0 items-center justify-between gap-3 border-b border-zinc-800/80 bg-[#111318] px-4 py-2.5">
-        <div className="flex min-w-0 items-center gap-3">
-          <button
-            onClick={() => onBack(issue?.series_id)}
-            className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-zinc-300 hover:bg-zinc-800 hover:text-white"
-          >
-            <ArrowLeft className="h-4 w-4" />
-            <span className="hidden sm:inline">Shelf</span>
-          </button>
-          <div className="min-w-0">
-            <div className="truncate text-sm font-medium text-zinc-100">
-              {issue?.title ?? manifest.title}
-            </div>
-            <div className="font-mono-code text-[11px] text-zinc-500">
-              Page {currentPage + 1} of {manifest.pageCount}
+      {chromeVisible && (
+        <header className="safe-top safe-x flex shrink-0 items-center justify-between gap-2 border-b border-zinc-800/80 bg-[#111318] px-3 py-2 sm:gap-3 sm:px-4 sm:py-2.5">
+          <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
+            <button
+              onClick={() => onBack(issue?.series_id)}
+              className="flex h-9 w-9 shrink-0 items-center justify-center gap-1.5 rounded-lg text-xs font-medium text-zinc-300 hover:bg-zinc-800 hover:text-white sm:h-10 sm:w-auto sm:px-2.5"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              <span className="hidden sm:inline">Shelf</span>
+            </button>
+            <div className="min-w-0">
+              <div className="truncate text-sm font-medium text-zinc-100">
+                {issue?.title ?? manifest.title}
+              </div>
+              <div className="font-mono-code text-[11px] text-zinc-500">
+                Page {currentPage + 1} of {manifest.pageCount}
+              </div>
             </div>
           </div>
-        </div>
 
-        {/* Controls */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          {/* View Mode */}
-          <div className="flex items-center rounded-lg border border-zinc-800 bg-zinc-900 p-0.5 text-xs">
-            <button
-              onClick={() => setViewMode('spread')}
-              title="Two-page spread (D)"
-              className={`flex items-center gap-1 rounded-md px-2 py-1 ${
-                viewMode === 'spread' ? 'bg-zinc-800 text-amber-300' : 'text-zinc-400 hover:text-zinc-200'
-              }`}
-            >
-              <Columns2 className="h-3.5 w-3.5" />
-              <span className="hidden md:inline">Spread</span>
-            </button>
-            <button
-              onClick={() => setViewMode('single')}
-              title="Single page (D)"
-              className={`flex items-center gap-1 rounded-md px-2 py-1 ${
-                viewMode === 'single' ? 'bg-zinc-800 text-amber-300' : 'text-zinc-400 hover:text-zinc-200'
-              }`}
-            >
-              <FileText className="h-3.5 w-3.5" />
-              <span className="hidden md:inline">Single</span>
-            </button>
-            <button
-              onClick={() => setViewMode('scroll')}
-              title="Vertical scroll"
-              className={`flex items-center gap-1 rounded-md px-2 py-1 ${
-                viewMode === 'scroll' ? 'bg-zinc-800 text-amber-300' : 'text-zinc-400 hover:text-zinc-200'
-              }`}
-            >
-              <Rows3 className="h-3.5 w-3.5" />
-              <span className="hidden md:inline">Scroll</span>
-            </button>
-          </div>
-
-          {viewMode === 'spread' && (
-            <button
-              onClick={() => setCoverOffset((v) => !v)}
-              title="Cover page solo offset (C)"
-              className={`flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs ${
-                coverOffset
-                  ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
-                  : 'border-zinc-800 bg-zinc-900 text-zinc-400'
-              }`}
-            >
-              <BookOpen className="h-3.5 w-3.5" />
-              <span className="hidden lg:inline">Cover Solo</span>
-            </button>
-          )}
-
-          {/* Zoom */}
-          <div className="hidden sm:flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 px-1.5 py-1 text-xs">
-            <button
-              onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))}
-              className="rounded p-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-white"
-              title="Zoom out (-)"
-            >
-              <ZoomOut className="h-3.5 w-3.5" />
-            </button>
-            <span className="w-11 text-center font-mono-code text-[11px] text-zinc-300">
-              {Math.round(zoom * 100)}%
-            </span>
-            <button
-              onClick={() => setZoom((z) => Math.min(2.5, Number((z + 0.25).toFixed(2))))}
-              className="rounded p-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-white"
-              title="Zoom in (+)"
-            >
-              <ZoomIn className="h-3.5 w-3.5" />
-            </button>
-            {zoom !== 1 && (
+          {/* Controls */}
+          <div className="flex shrink-0 flex-nowrap items-center gap-1 sm:gap-1.5">
+            {zoom > 1.05 && (
               <button
-                onClick={() => setZoom(1)}
-                className="rounded p-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-white"
-                title="Reset zoom (0)"
+                onClick={() => {
+                  setZoom(1);
+                  setPan({ x: 0, y: 0 });
+                }}
+                title="Reset zoom"
+                className="flex h-9 items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2 font-mono-code text-xs text-amber-300 sm:hidden"
               >
-                <RotateCcw className="h-3 w-3" />
+                <RotateCcw className="h-3.5 w-3.5" />
+                {Math.round(zoom * 100)}%
+              </button>
+            )}
+
+            {/* Mobile View Mode Cycle */}
+            <button
+              onClick={() =>
+                setViewMode((m) => (m === 'single' ? 'scroll' : m === 'scroll' ? 'spread' : 'single'))
+              }
+              title={`View mode: ${viewMode} (tap to switch)`}
+              className="flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900 text-amber-300 sm:hidden"
+            >
+              {viewMode === 'spread' ? (
+                <Columns2 className="h-4 w-4" />
+              ) : viewMode === 'scroll' ? (
+                <Rows3 className="h-4 w-4" />
+              ) : (
+                <FileText className="h-4 w-4" />
+              )}
+            </button>
+
+            {/* Desktop/Tablet View Mode */}
+            <div className="hidden sm:flex items-center rounded-lg border border-zinc-800 bg-zinc-900 p-0.5 text-xs">
+              <button
+                onClick={() => setViewMode('spread')}
+                title="Two-page spread (D)"
+                className={`flex min-h-9 items-center gap-1 rounded-md px-2.5 py-1.5 ${
+                  viewMode === 'spread' ? 'bg-zinc-800 text-amber-300' : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <Columns2 className="h-3.5 w-3.5" />
+                <span className="hidden md:inline">Spread</span>
+              </button>
+              <button
+                onClick={() => setViewMode('single')}
+                title="Single page (D)"
+                className={`flex min-h-9 items-center gap-1 rounded-md px-2.5 py-1.5 ${
+                  viewMode === 'single' ? 'bg-zinc-800 text-amber-300' : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <FileText className="h-3.5 w-3.5" />
+                <span className="hidden md:inline">Single</span>
+              </button>
+              <button
+                onClick={() => setViewMode('scroll')}
+                title="Vertical scroll"
+                className={`flex min-h-9 items-center gap-1 rounded-md px-2.5 py-1.5 ${
+                  viewMode === 'scroll' ? 'bg-zinc-800 text-amber-300' : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <Rows3 className="h-3.5 w-3.5" />
+                <span className="hidden md:inline">Scroll</span>
+              </button>
+            </div>
+
+            {viewMode === 'spread' && (
+              <button
+                onClick={() => setCoverOffset((v) => !v)}
+                title="Cover page solo offset (C)"
+                className={`flex h-9 w-9 items-center justify-center gap-1 rounded-lg border text-xs sm:h-10 sm:w-auto sm:px-2.5 ${
+                  coverOffset
+                    ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+                    : 'border-zinc-800 bg-zinc-900 text-zinc-400'
+                }`}
+              >
+                <BookOpen className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                <span className="hidden lg:inline">Cover Solo</span>
+              </button>
+            )}
+
+            {/* Zoom */}
+            <div className="hidden sm:flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 px-1.5 py-1 text-xs">
+              <button
+                onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))}
+                className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+                title="Zoom out (-)"
+              >
+                <ZoomOut className="h-3.5 w-3.5" />
+              </button>
+              <span className="w-11 text-center font-mono-code text-[11px] text-zinc-300">
+                {Math.round(zoom * 100)}%
+              </span>
+              <button
+                onClick={() => setZoom((z) => Math.min(2.5, Number((z + 0.25).toFixed(2))))}
+                className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+                title="Zoom in (+)"
+              >
+                <ZoomIn className="h-3.5 w-3.5" />
+              </button>
+              {zoom !== 1 && (
+                <button
+                  onClick={() => setZoom(1)}
+                  className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+                  title="Reset zoom (0)"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+
+            <button
+              onClick={toggleBookmark}
+              title="Bookmark page (B)"
+              className={`flex h-9 w-9 items-center justify-center rounded-lg border sm:h-10 sm:w-10 ${
+                isBookmarked
+                  ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+                  : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-white'
+              }`}
+            >
+              <Bookmark className="h-4 w-4" />
+            </button>
+
+            <button
+              onClick={() => setShowFilmstrip((v) => !v)}
+              title="Toggle thumbnail strip"
+              className={`flex h-9 w-9 items-center justify-center rounded-lg border sm:h-10 sm:w-10 ${
+                showFilmstrip
+                  ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+                  : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-white'
+              }`}
+            >
+              <Film className="h-4 w-4" />
+            </button>
+
+            {canFullscreen && (
+              <button
+                onClick={toggleFullscreen}
+                title="Toggle fullscreen (F)"
+                className="hidden sm:flex h-10 w-10 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-white"
+              >
+                {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
               </button>
             )}
           </div>
-
-          <button
-            onClick={toggleBookmark}
-            title="Bookmark page (B)"
-            className={`rounded-lg border p-1.5 ${
-              isBookmarked
-                ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
-                : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-white'
-            }`}
-          >
-            <Bookmark className="h-4 w-4" />
-          </button>
-
-          <button
-            onClick={() => setShowFilmstrip((v) => !v)}
-            title="Toggle thumbnail strip"
-            className={`rounded-lg border p-1.5 ${
-              showFilmstrip
-                ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
-                : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-white'
-            }`}
-          >
-            <Film className="h-4 w-4" />
-          </button>
-
-          <button
-            onClick={toggleFullscreen}
-            title="Toggle fullscreen (F)"
-            className="rounded-lg border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-400 hover:text-white"
-          >
-            {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
-          </button>
-        </div>
-      </header>
+        </header>
+      )}
 
       {/* Main Reader Viewport */}
       {viewMode === 'scroll' ? (
-        <div className="flex-1 overflow-y-auto px-4 py-6">
+        <div
+          className="flex-1 overflow-y-auto px-3 py-4 sm:px-4 sm:py-6"
+          onClick={() => {
+            if (Date.now() - lastTouchTimeRef.current > 500) {
+              setChromeVisible((v) => !v);
+            }
+          }}
+        >
           <div className="mx-auto flex max-w-4xl flex-col items-center gap-4">
             {manifest.pages.map((p) => (
               <div key={p.index} className="w-full text-center">
@@ -406,35 +659,63 @@ export function ReaderPage({ identifier, onBack }: ReaderPageProps) {
           </div>
         </div>
       ) : (
-        <div className="relative flex flex-1 items-center justify-center overflow-auto p-4">
-          {/* Click zones for prev / next when not zoomed */}
+        <div
+          ref={stageRef}
+          onTouchStart={handleStageTouchStart}
+          onTouchMove={handleStageTouchMove}
+          onTouchEnd={handleStageTouchEnd}
+          onClick={(e) => {
+            if (Date.now() - lastTouchTimeRef.current < 500) return;
+            if (e.target === e.currentTarget) {
+              setChromeVisible((v) => !v);
+            }
+          }}
+          className="relative flex flex-1 touch-none items-center justify-center overflow-hidden p-2 sm:p-4"
+        >
+          {/* Click zones for prev / next when not zoomed (desktop mouse) */}
           {zoom <= 1.05 && (
             <>
               <button
-                onClick={goPrev}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (Date.now() - lastTouchTimeRef.current < 500) return;
+                  goPrev();
+                }}
                 disabled={currentPage === 0}
                 aria-label="Previous page"
-                className="absolute inset-y-0 left-0 z-10 w-1/5 cursor-w-resize opacity-0"
+                className="hidden sm:block absolute inset-y-0 left-0 z-10 w-1/5 cursor-w-resize opacity-0"
               />
               <button
-                onClick={goNext}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (Date.now() - lastTouchTimeRef.current < 500) return;
+                  goNext();
+                }}
                 disabled={currentPage >= manifest.pageCount - 1}
                 aria-label="Next page"
-                className="absolute inset-y-0 right-0 z-10 w-1/5 cursor-e-resize opacity-0"
+                className="hidden sm:block absolute inset-y-0 right-0 z-10 w-1/5 cursor-e-resize opacity-0"
               />
             </>
           )}
 
           <div
-            className="flex items-center justify-center gap-1 transition-transform duration-150"
-            style={{ transform: `scale(${zoom})`, transformOrigin: 'center center' }}
+            className="flex h-full w-full items-center justify-center gap-1 transition-transform duration-75"
+            style={{
+              transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
+              transformOrigin: 'center center',
+            }}
           >
             {visiblePages.map((pageIdx) => (
               <img
                 key={pageIdx}
                 src={`/api/reader/${encodeURIComponent(identifier)}/page/${pageIdx}?w=${requestedWidth}`}
                 alt={`Page ${pageIdx + 1}`}
-                className="max-h-[calc(100vh-140px)] w-auto max-w-full rounded-sm bg-zinc-900 object-contain shadow-2xl shadow-black/80"
+                draggable={false}
+                onClick={() => {
+                  if (Date.now() - lastTouchTimeRef.current < 500) return;
+                  setChromeVisible((v) => !v);
+                }}
+                className="max-h-full w-auto max-w-full rounded-sm bg-zinc-900 object-contain shadow-2xl shadow-black/80"
               />
             ))}
           </div>
@@ -442,8 +723,8 @@ export function ReaderPage({ identifier, onBack }: ReaderPageProps) {
       )}
 
       {/* Filmstrip Thumbnail Scrubber */}
-      {showFilmstrip && (
-        <div className="flex shrink-0 gap-2 overflow-x-auto border-t border-zinc-800 bg-[#111318] px-4 py-2.5">
+      {chromeVisible && showFilmstrip && (
+        <div className="safe-x flex shrink-0 gap-2 overflow-x-auto border-t border-zinc-800 bg-[#111318] px-4 py-2.5">
           {manifest.pages.map((p) => {
             const active = visiblePages.includes(p.index) || currentPage === p.index;
             return (
@@ -470,47 +751,49 @@ export function ReaderPage({ identifier, onBack }: ReaderPageProps) {
       )}
 
       {/* Bottom Scrubber Bar */}
-      <footer className="flex shrink-0 items-center gap-4 border-t border-zinc-800/80 bg-[#111318] px-4 py-2.5">
-        <button
-          onClick={goPrev}
-          disabled={currentPage === 0}
-          className="rounded-md border border-zinc-800 bg-zinc-900 px-3 py-1 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-40"
-        >
-          Prev
-        </button>
+      {chromeVisible && (
+        <footer className="safe-bottom safe-x flex shrink-0 items-center gap-3 border-t border-zinc-800/80 bg-[#111318] px-3 py-2 sm:gap-4 sm:px-4 sm:py-2.5">
+          <button
+            onClick={goPrev}
+            disabled={currentPage === 0}
+            className="min-h-10 rounded-md border border-zinc-800 bg-zinc-900 px-3.5 py-2 text-xs font-medium text-zinc-300 hover:bg-zinc-800 disabled:opacity-40"
+          >
+            Prev
+          </button>
 
-        <input
-          type="range"
-          min={0}
-          max={Math.max(0, manifest.pageCount - 1)}
-          value={currentPage}
-          onChange={(e) => setCurrentPage(Number(e.target.value))}
-          className="h-1.5 flex-1 cursor-pointer accent-amber-500"
-        />
+          <input
+            type="range"
+            min={0}
+            max={Math.max(0, manifest.pageCount - 1)}
+            value={currentPage}
+            onChange={(e) => setCurrentPage(Number(e.target.value))}
+            className="h-2 flex-1 cursor-pointer accent-amber-500"
+          />
 
-        <button
-          onClick={goNext}
-          disabled={currentPage >= manifest.pageCount - 1}
-          className="rounded-md border border-zinc-800 bg-zinc-900 px-3 py-1 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-40"
-        >
-          Next
-        </button>
+          <button
+            onClick={goNext}
+            disabled={currentPage >= manifest.pageCount - 1}
+            className="min-h-10 rounded-md border border-zinc-800 bg-zinc-900 px-3.5 py-2 text-xs font-medium text-zinc-300 hover:bg-zinc-800 disabled:opacity-40"
+          >
+            Next
+          </button>
 
-        {bookmarks.length > 0 && (
-          <div className="hidden md:flex items-center gap-1 text-xs text-zinc-400">
-            <Bookmark className="h-3 w-3 text-amber-400" />
-            {bookmarks.slice(0, 5).map((b) => (
-              <button
-                key={b}
-                onClick={() => setCurrentPage(b)}
-                className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono-code text-[10px] text-amber-300 hover:bg-zinc-700"
-              >
-                p.{b + 1}
-              </button>
-            ))}
-          </div>
-        )}
-      </footer>
+          {bookmarks.length > 0 && (
+            <div className="hidden md:flex items-center gap-1 text-xs text-zinc-400">
+              <Bookmark className="h-3 w-3 text-amber-400" />
+              {bookmarks.slice(0, 5).map((b) => (
+                <button
+                  key={b}
+                  onClick={() => setCurrentPage(b)}
+                  className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono-code text-[10px] text-amber-300 hover:bg-zinc-700"
+                >
+                  p.{b + 1}
+                </button>
+              ))}
+            </div>
+          )}
+        </footer>
+      )}
     </div>
   );
 }
