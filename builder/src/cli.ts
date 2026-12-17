@@ -71,15 +71,19 @@ async function main() {
     case 'unpack': {
       const idArg = args.find((a) => a.startsWith('--id='));
       const limitArg = args.find((a) => a.startsWith('--limit='));
+      const concArg = args.find((a) => a.startsWith('--concurrency='));
+      const maxMinArg = args.find((a) => a.startsWith('--max-minutes='));
       const id = idArg ? idArg.slice('--id='.length) : undefined;
       const limit = limitArg ? Number(limitArg.slice('--limit='.length)) : undefined;
+      const concurrency = concArg ? Number(concArg.slice('--concurrency='.length)) : undefined;
+      const maxMinutes = maxMinArg ? Number(maxMinArg.slice('--max-minutes='.length)) : undefined;
       const force = args.includes('--force');
-      await runUnpackPacks({ id, limit, force });
+      await runUnpackPacks({ id, limit, force, concurrency, maxMinutes });
       break;
     }
     default: {
       console.error(
-        `Unknown command "${command}". Available: status | migrate | sync [--full] [--reset] | backfill | unpack [--id=ID] [--limit=N] [--force] | reorganize | compact | export [--base-url=URL]`
+        `Unknown command "${command}". Available: status | migrate | sync [--full] [--reset] | backfill | unpack [--id=ID] [--limit=N] [--concurrency=N] [--max-minutes=N] [--force] | reorganize | compact | export [--base-url=URL]`
       );
       process.exit(1);
     }

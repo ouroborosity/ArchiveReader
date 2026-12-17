@@ -44,6 +44,7 @@ export const db = new DatabaseSync(CATALOG_DB_PATH);
 
 db.exec(`
   PRAGMA journal_mode = WAL;
+  PRAGMA synchronous = NORMAL;
   PRAGMA busy_timeout = 10000;
   PRAGMA foreign_keys = ON;
 
@@ -498,6 +499,30 @@ export function markPackChecked(identifier: string, subfileCount: number): void 
   ).run(identifier, subfileCount, Date.now());
 }
 
+export function markPacksCheckedBatch(
+  entries: Array<{ identifier: string; subfileCount: number }>
+): void {
+  if (entries.length === 0) return;
+  const now = Date.now();
+  const stmt = db.prepare(
+    `INSERT INTO unpacked_packs (identifier, subfile_count, checked_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT(identifier) DO UPDATE SET
+       subfile_count = excluded.subfile_count,
+       checked_at = excluded.checked_at`
+  );
+  db.exec('BEGIN');
+  try {
+    for (const e of entries) {
+      stmt.run(e.identifier, e.subfileCount, now);
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+}
+
 export function deleteIssueById(identifier: string): void {
   db.prepare('DELETE FROM issues WHERE identifier = ?').run(identifier);
 }
@@ -542,7 +567,7 @@ export function getPackCandidates(opts: {
        WHERE i.identifier NOT LIKE '%/%'
          AND (
            i.collections_json LIKE '%magazine_packs%'
-           OR s.ia_collection = 'magazine_packs'
+           OR (s.ia_collection = 'magazine_packs' AND (i.pub_month IS NULL OR s.issue_count <= 5))
            OR lower(i.title) LIKE '%collection%'
            OR lower(i.title) LIKE '%archive%'
            OR lower(i.title) LIKE '%pack%'

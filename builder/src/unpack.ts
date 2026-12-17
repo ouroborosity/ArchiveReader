@@ -2,11 +2,12 @@ import {
   deleteIssueById,
   getPackCandidates,
   markPackChecked,
+  markPacksCheckedBatch,
   refreshAllSeriesStats,
   upsertIssues,
 } from './catalogDb.js';
 import { parseIAItem } from './parser.js';
-import { createSemaphore, fetchWithRetry } from './rateLimit.js';
+import { fetchWithRetry } from './rateLimit.js';
 import type { RawIAItem } from './types.js';
 
 const USER_AGENT = 'ArchiveReader-Builder/1.0 (https://github.com/ArchiveReader)';
@@ -55,42 +56,76 @@ export function extractSubBooksFromFiles(files: IAFileEntry[]): ExtractedSubBook
 }
 
 export async function runUnpackPacks(
-  opts: { id?: string; limit?: number; force?: boolean } = {}
-): Promise<{ checked: number; unpackedPacks: number; addedIssues: number }> {
+  opts: {
+    id?: string;
+    limit?: number;
+    force?: boolean;
+    concurrency?: number;
+    maxMinutes?: number;
+  } = {}
+): Promise<{ checked: number; unpackedPacks: number; addedIssues: number; stoppedEarly: boolean }> {
   const candidates = getPackCandidates(opts);
   if (candidates.length === 0) {
     console.log('No pack candidates to unpack.');
-    return { checked: 0, unpackedPacks: 0, addedIssues: 0 };
+    return { checked: 0, unpackedPacks: 0, addedIssues: 0, stoppedEarly: false };
   }
 
-  console.log(`Checking ${candidates.length} pack candidate(s) for multi-issue sub-files...`);
-  const sem = createSemaphore(4);
+  const concurrency = Math.max(1, Math.min(24, opts.concurrency ?? 12));
+  const maxMinutes = opts.maxMinutes ?? 120;
+  const startedAt = Date.now();
+  const deadline =
+    maxMinutes > 0 && Number.isFinite(maxMinutes) ? startedAt + maxMinutes * 60_000 : null;
+
+  console.log(
+    `Checking ${candidates.length.toLocaleString()} pack candidate(s) (concurrency=${concurrency}, maxMinutes=${maxMinutes || 'unlimited'})...`
+  );
+
+  let nextIdx = 0;
   let checked = 0;
   let unpackedPacks = 0;
   let addedIssues = 0;
+  let stoppedEarly = false;
+  let pendingChecked: Array<{ identifier: string; subfileCount: number }> = [];
 
-  await Promise.all(
-    candidates.map((candidate) =>
-      sem.run(async () => {
-        try {
-          const url = `https://archive.org/metadata/${encodeURIComponent(candidate.identifier)}/files`;
-          const res = await fetchWithRetry(url, {
-            headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' },
-            signal: AbortSignal.timeout(20_000),
-          });
-          if (!res.ok) {
-            console.warn(`[unpack] ${candidate.identifier}: HTTP ${res.status}`);
-            return;
+  const flushCheckedBatch = () => {
+    if (pendingChecked.length === 0) return;
+    const batch = pendingChecked;
+    pendingChecked = [];
+    markPacksCheckedBatch(batch);
+  };
+
+  const worker = async () => {
+    while (true) {
+      if (deadline && Date.now() >= deadline) {
+        stoppedEarly = true;
+        break;
+      }
+
+      const idx = nextIdx++;
+      if (idx >= candidates.length) break;
+      const candidate = candidates[idx];
+
+      try {
+        const url = `https://archive.org/metadata/${encodeURIComponent(candidate.identifier)}/files`;
+        const res = await fetchWithRetry(url, {
+          headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' },
+          signal: AbortSignal.timeout(20_000),
+        });
+        if (!res.ok) {
+          console.warn(`[unpack] ${candidate.identifier}: HTTP ${res.status}`);
+          continue;
+        }
+
+        const json = (await res.json()) as { result?: IAFileEntry[] };
+        const subBooks = extractSubBooksFromFiles(json.result ?? []);
+        checked++;
+
+        if (subBooks.length < 2) {
+          pendingChecked.push({ identifier: candidate.identifier, subfileCount: subBooks.length });
+          if (pendingChecked.length >= 50) {
+            flushCheckedBatch();
           }
-          const json = (await res.json()) as { result?: IAFileEntry[] };
-          const subBooks = extractSubBooksFromFiles(json.result ?? []);
-          checked++;
-
-          if (subBooks.length < 2) {
-            markPackChecked(candidate.identifier, subBooks.length);
-            return;
-          }
-
+        } else {
           let collections: string[] = [];
           try {
             collections = (JSON.parse(candidate.collections_json || '[]') as string[]).filter(
@@ -118,25 +153,35 @@ export async function runUnpackPacks(
           unpackedPacks++;
           addedIssues += parsedSubIssues.length;
 
-          if (unpackedPacks % 10 === 0 || opts.id) {
+          if (unpackedPacks % 25 === 0 || opts.id) {
             console.log(
               `[unpack] ${candidate.identifier}: unpacked ${parsedSubIssues.length} issues`
             );
           }
-        } catch (err) {
-          console.warn(
-            `[unpack] ${candidate.identifier} failed:`,
-            err instanceof Error ? err.message : err
+        }
+
+        if (checked % 200 === 0) {
+          const elapsedMin = ((Date.now() - startedAt) / 60_000).toFixed(1);
+          console.log(
+            `[unpack] progress: ${checked.toLocaleString()}/${candidates.length.toLocaleString()} checked, ${unpackedPacks.toLocaleString()} packs unpacked (+${addedIssues.toLocaleString()} issues), elapsed ${elapsedMin}m`
           );
         }
-      })
-    )
-  );
+      } catch (err) {
+        console.warn(
+          `[unpack] ${candidate.identifier} failed:`,
+          err instanceof Error ? err.message : err
+        );
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
+  flushCheckedBatch();
 
   if (unpackedPacks > 0) {
     refreshAllSeriesStats();
   }
 
-  console.log({ checked, unpackedPacks, addedIssues });
-  return { checked, unpackedPacks, addedIssues };
+  console.log({ checked, unpackedPacks, addedIssues, stoppedEarly });
+  return { checked, unpackedPacks, addedIssues, stoppedEarly };
 }
