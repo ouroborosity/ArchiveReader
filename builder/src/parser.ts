@@ -125,6 +125,10 @@ const SPECIAL_PATTERNS: Array<{ regex: RegExp; label: string }> = [
 
 const PLATFORM_WORD_BEFORE_NUMBER = /\b(?:commodore|nintendo|atari|windows|zzap|xbox|playstation|os|mac|pc)$/i;
 
+const IGNORED_LANGUAGE_CODES = new Set([
+  'und', 'zxx', 'mul', 'mis', 'qaa', 'none', 'unknown', 'n/a',
+]);
+
 const LANGUAGE_MAP: Record<string, string> = {
   eng: 'English', en: 'English', english: 'English',
   spa: 'Spanish', es: 'Spanish', spanish: 'Spanish', español: 'Spanish',
@@ -132,13 +136,87 @@ const LANGUAGE_MAP: Record<string, string> = {
   ita: 'Italian', it: 'Italian', italian: 'Italian', italiano: 'Italian',
   ger: 'German', deu: 'German', de: 'German', german: 'German', deutsch: 'German',
   por: 'Portuguese', pt: 'Portuguese', portuguese: 'Portuguese', português: 'Portuguese',
-  jpn: 'Japanese', ja: 'Japanese', japanese: 'Japanese',
-  dut: 'Dutch', nld: 'Dutch', nl: 'Dutch', dutch: 'Dutch',
+  dut: 'Dutch', nld: 'Dutch', nl: 'Dutch', dutch: 'Dutch', nederlands: 'Dutch',
   rus: 'Russian', ru: 'Russian', russian: 'Russian',
+  jpn: 'Japanese', ja: 'Japanese', japanese: 'Japanese',
+  chi: 'Chinese', zho: 'Chinese', zh: 'Chinese', chinese: 'Chinese',
+  kor: 'Korean', ko: 'Korean', korean: 'Korean',
   pol: 'Polish', pl: 'Polish', polish: 'Polish',
   swe: 'Swedish', sv: 'Swedish', swedish: 'Swedish',
-  chi: 'Chinese', zho: 'Chinese', zh: 'Chinese', chinese: 'Chinese',
+  nor: 'Norwegian', nob: 'Norwegian', nno: 'Norwegian', no: 'Norwegian', norwegian: 'Norwegian',
+  dan: 'Danish', da: 'Danish', danish: 'Danish',
+  fin: 'Finnish', fi: 'Finnish', finnish: 'Finnish',
+  hun: 'Hungarian', hu: 'Hungarian', hungarian: 'Hungarian',
+  cze: 'Czech', ces: 'Czech', cs: 'Czech', czech: 'Czech',
+  slo: 'Slovak', slk: 'Slovak', sk: 'Slovak', slovak: 'Slovak',
+  rum: 'Romanian', ron: 'Romanian', ro: 'Romanian', romanian: 'Romanian',
+  gre: 'Greek', ell: 'Greek', el: 'Greek', greek: 'Greek',
+  tur: 'Turkish', tr: 'Turkish', turkish: 'Turkish',
+  scr: 'Croatian', hrv: 'Croatian', hr: 'Croatian', croatian: 'Croatian',
+  scc: 'Serbian', srp: 'Serbian', sr: 'Serbian', serbian: 'Serbian',
+  bos: 'Bosnian', bs: 'Bosnian',
+  slv: 'Slovenian', sl: 'Slovenian',
+  ukr: 'Ukrainian', uk: 'Ukrainian',
+  bul: 'Bulgarian', bg: 'Bulgarian',
+  bel: 'Belarusian', be: 'Belarusian',
+  lit: 'Lithuanian', lt: 'Lithuanian',
+  lav: 'Latvian', lv: 'Latvian',
+  est: 'Estonian', et: 'Estonian',
+  alb: 'Albanian', sqi: 'Albanian', sq: 'Albanian',
+  arm: 'Armenian', hye: 'Armenian', hy: 'Armenian',
+  baq: 'Basque', eus: 'Basque', eu: 'Basque',
+  cat: 'Catalan', ca: 'Catalan',
+  glg: 'Galician', gl: 'Galician',
+  geo: 'Georgian', kat: 'Georgian', ka: 'Georgian',
+  ice: 'Icelandic', isl: 'Icelandic', is: 'Icelandic',
+  gle: 'Irish', ga: 'Irish',
+  lat: 'Latin', la: 'Latin',
+  mac: 'Macedonian', mkd: 'Macedonian', mk: 'Macedonian',
+  mlt: 'Maltese', mt: 'Maltese',
+  wel: 'Welsh', cym: 'Welsh', cy: 'Welsh',
+  yid: 'Yiddish', yi: 'Yiddish',
+  epo: 'Esperanto', eo: 'Esperanto',
+  ara: 'Arabic', ar: 'Arabic', arabic: 'Arabic',
+  heb: 'Hebrew', he: 'Hebrew', hebrew: 'Hebrew',
+  per: 'Persian', fas: 'Persian', fa: 'Persian', persian: 'Persian',
+  amh: 'Amharic', am: 'Amharic',
+  afr: 'Afrikaans', af: 'Afrikaans',
+  swa: 'Swahili', sw: 'Swahili',
+  tam: 'Tamil', ta: 'Tamil', tamil: 'Tamil',
+  hin: 'Hindi', hi: 'Hindi', hindi: 'Hindi',
+  urd: 'Urdu', ur: 'Urdu', urdu: 'Urdu',
+  ben: 'Bengali', bn: 'Bengali', bengali: 'Bengali',
+  guj: 'Gujarati', gu: 'Gujarati', gujarati: 'Gujarati',
+  mar: 'Marathi', mr: 'Marathi',
+  kan: 'Kannada', kn: 'Kannada',
+  mal: 'Malayalam', ml: 'Malayalam',
+  pan: 'Punjabi', pa: 'Punjabi',
+  ori: 'Odia', or: 'Odia',
+  asm: 'Assamese', as: 'Assamese',
+  san: 'Sanskrit', sa: 'Sanskrit',
+  tel: 'Telugu', te: 'Telugu',
+  nep: 'Nepali', ne: 'Nepali',
+  sin: 'Sinhala', si: 'Sinhala',
+  ind: 'Indonesian', id: 'Indonesian', indonesian: 'Indonesian',
+  may: 'Malay', msa: 'Malay', ms: 'Malay',
+  tgl: 'Tagalog', fil: 'Tagalog', tl: 'Tagalog',
+  hil: 'Hiligaynon',
+  vie: 'Vietnamese', vi: 'Vietnamese',
+  tha: 'Thai', th: 'Thai',
+  bur: 'Burmese', mya: 'Burmese', my: 'Burmese',
+  khm: 'Khmer', km: 'Khmer',
+  lao: 'Lao', lo: 'Lao',
+  tib: 'Tibetan', bod: 'Tibetan', bo: 'Tibetan',
+  aze: 'Azerbaijani', az: 'Azerbaijani',
+  kaz: 'Kazakh', kk: 'Kazakh',
+  uzb: 'Uzbek', uz: 'Uzbek',
+  mon: 'Mongolian', mn: 'Mongolian',
 };
+
+const languageDisplayNames =
+  typeof Intl !== 'undefined' && typeof Intl.DisplayNames === 'function'
+    ? new Intl.DisplayNames(['en'], { type: 'language' })
+    : null;
 
 const COLLECTION_TOPIC_MAP: Record<string, string> = {
   computermagazines: 'Computers',
@@ -158,9 +236,24 @@ const COLLECTION_TOPIC_MAP: Record<string, string> = {
 };
 
 export function normalizeLanguage(raw?: string | string[]): string | null {
-  const first = asArray(raw)[0]?.trim().toLowerCase();
-  if (!first) return null;
-  return LANGUAGE_MAP[first] ?? (first.length >= 3 ? first[0].toUpperCase() + first.slice(1) : null);
+  const first = asArray(raw)[0]
+    ?.trim()
+    .toLowerCase()
+    .replace(/\s*\([^)]*\)\s*/g, '')
+    .replace(/-(?:handwritten|ocr)$/i, '')
+    .trim();
+  if (!first || IGNORED_LANGUAGE_CODES.has(first)) return null;
+  const mapped = LANGUAGE_MAP[first];
+  if (mapped) return mapped;
+  if (/^[a-z]{2,3}$/.test(first) && languageDisplayNames) {
+    try {
+      const resolved = languageDisplayNames.of(first);
+      if (resolved && resolved.toLowerCase() !== first) return resolved;
+    } catch {
+      // ignore invalid ISO code
+    }
+  }
+  return first.length >= 3 ? first[0].toUpperCase() + first.slice(1) : null;
 }
 
 export function extractTopics(rawSubject?: string | string[], collections: string[] = []): string[] {

@@ -185,11 +185,35 @@ export function saveReadingProgress(
   return getReadingProgress(identifier)!;
 }
 
-export function getRecentReadingRows(limit = 12): ReadingProgressRow[] {
-  const rows = userDb
-    .prepare('SELECT * FROM reading_progress ORDER BY last_read_at DESC LIMIT ?')
-    .all(limit) as unknown as ReadingProgressRow[];
+export function getRecentReadingRows(limit?: number): ReadingProgressRow[] {
+  const rows =
+    limit !== undefined && limit > 0
+      ? (userDb
+          .prepare('SELECT * FROM reading_progress ORDER BY last_read_at DESC LIMIT ?')
+          .all(limit) as unknown as ReadingProgressRow[])
+      : (userDb
+          .prepare('SELECT * FROM reading_progress ORDER BY last_read_at DESC')
+          .all() as unknown as ReadingProgressRow[]);
   return rows.map((r) => ({ ...r }));
+}
+
+export function getReadingHistoryCount(): number {
+  const row = userDb
+    .prepare('SELECT COUNT(*) as cnt FROM reading_progress')
+    .get() as { cnt: number };
+  return row?.cnt ?? 0;
+}
+
+export function deleteReadingProgress(identifier: string): boolean {
+  const res = userDb
+    .prepare('DELETE FROM reading_progress WHERE identifier = ?')
+    .run(identifier);
+  return Number(res.changes) > 0;
+}
+
+export function clearReadingHistory(): number {
+  const res = userDb.prepare('DELETE FROM reading_progress').run();
+  return Number(res.changes);
 }
 
 export function getUserSeriesPref(seriesId: string): UserSeriesPrefRow | undefined {

@@ -1,11 +1,12 @@
 import { useEffect, useRef } from 'react';
-import { BookOpen, Database, Download, Loader2, Search, X } from 'lucide-react';
+import { BookOpen, Database, Download, Loader2, Search, Settings, X } from 'lucide-react';
 
 interface TopBarProps {
   searchQuery: string;
   onSearchChange: (q: string) => void;
   onNavigateHome: () => void;
   onOpenCatalog: () => void;
+  onOpenSettings: () => void;
   catalogUpdating?: boolean;
   onInstallApp?: () => void;
 }
@@ -15,6 +16,7 @@ export function TopBar({
   onSearchChange,
   onNavigateHome,
   onOpenCatalog,
+  onOpenSettings,
   catalogUpdating = false,
   onInstallApp,
 }: TopBarProps) {
@@ -136,6 +138,15 @@ export function TopBar({
               <Database className="h-3.5 w-3.5 text-zinc-400" />
             )}
             <span className="hidden sm:inline">{catalogUpdating ? 'Updating...' : 'Catalog'}</span>
+          </button>
+
+          <button
+            onClick={onOpenSettings}
+            title="Settings"
+            className="flex min-h-10 items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-900/80 px-3 py-2 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:bg-zinc-800 hover:text-amber-300"
+          >
+            <Settings className="h-3.5 w-3.5 text-zinc-400" />
+            <span className="hidden sm:inline">Settings</span>
           </button>
         </div>
       </div>

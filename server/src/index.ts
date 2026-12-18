@@ -20,6 +20,13 @@ import {
   getConfiguredManifestUrl,
 } from './catalogUpdater.js';
 import { FEATURED_MAGAZINES } from './featured.js';
+import {
+  clearCache,
+  enforceCacheLimits,
+  getCacheSettings,
+  getCacheStats,
+  saveCacheSettings,
+} from './services/cache.js';
 import { fetchCoverImage, fetchPageImage, getReaderManifest } from './services/iiif.js';
 import {
   fetchMagazineGuide,
@@ -29,7 +36,10 @@ import {
 import { buildSeriesTimeline } from './timeline.js';
 import type { Cadence, TimelineMode } from './types.js';
 import {
+  clearReadingHistory,
+  deleteReadingProgress,
   getProgressMapForIdentifiers,
+  getReadingHistoryCount,
   getReadingProgress,
   getRecentReadingRows,
   saveReadingProgress,
@@ -280,6 +290,39 @@ app.patch('/api/issues/:identifier', async (c) => {
   return c.json({ issue: { ...existing, ...body } });
 });
 
+// App settings & cache management
+app.get('/api/settings', (c) => {
+  return c.json({
+    cache: getCacheSettings(),
+    cacheStats: getCacheStats(),
+    readingHistoryCount: getReadingHistoryCount(),
+  });
+});
+
+app.put('/api/settings', async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as {
+    cache?: { coversLimitMb?: number; pagesLimitMb?: number };
+  };
+  const cache = saveCacheSettings(body.cache ?? {});
+  return c.json({
+    cache,
+    cacheStats: getCacheStats(),
+  });
+});
+
+app.post('/api/settings/cache/clear', async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as { target?: string };
+  const target =
+    body.target === 'covers' || body.target === 'pages' || body.target === 'manifests'
+      ? body.target
+      : 'all';
+  const result = clearCache(target);
+  return c.json({
+    ...result,
+    cacheStats: getCacheStats(),
+  });
+});
+
 // Catalog status & snapshot updates
 app.get('/api/catalog/status', (c) => {
   return c.json({
@@ -323,7 +366,10 @@ app.post('/api/catalog/update', async (c) => {
 });
 
 app.get('/api/reading/recent', (c) => {
-  const rows = getRecentReadingRows(12);
+  const showAll = c.req.query('all') === '1';
+  const limitRaw = Number(c.req.query('limit') ?? '8') || 8;
+  const limit = Math.max(1, Math.min(100, limitRaw));
+  const rows = showAll ? getRecentReadingRows() : getRecentReadingRows(limit);
   const recent = rows
     .map((r) => {
       const iss = getIssueById(r.identifier);
@@ -339,7 +385,18 @@ app.get('/api/reading/recent', (c) => {
       };
     })
     .filter((v): v is NonNullable<typeof v> => Boolean(v));
-  return c.json({ recent });
+  return c.json({ recent, totalCount: getReadingHistoryCount() });
+});
+
+app.delete('/api/reading/:identifier', (c) => {
+  const identifier = decodeParam(c.req.param('identifier'));
+  const deleted = deleteReadingProgress(identifier);
+  return c.json({ deleted, totalCount: getReadingHistoryCount() });
+});
+
+app.delete('/api/reading', (c) => {
+  const deletedCount = clearReadingHistory();
+  return c.json({ deletedCount });
 });
 
 app.get('/api/reader/:identifier/manifest', async (c) => {
@@ -417,10 +474,10 @@ app.put('/api/reader/:identifier/progress', async (c) => {
 app.get('/api/img/:identifier', async (c) => {
   const identifier = decodeParam(c.req.param('identifier'));
   try {
-    const { buffer, contentType } = await fetchCoverImage(identifier);
+    const { buffer, contentType, isFallback } = await fetchCoverImage(identifier);
     return c.body(new Uint8Array(buffer), 200, {
       'Content-Type': contentType,
-      'Cache-Control': 'public, max-age=604800',
+      'Cache-Control': isFallback ? 'public, max-age=300' : 'public, max-age=604800',
     });
   } catch {
     return c.text('Cover not found', 404);
@@ -430,12 +487,21 @@ app.get('/api/img/:identifier', async (c) => {
 // Serve built client in production
 const clientDist = path.resolve(import.meta.dirname, '..', '..', 'client', 'dist');
 if (fs.existsSync(clientDist)) {
+  app.use('/*', async (c, next) => {
+    await next();
+    if (c.req.path === '/' || c.req.path === '/index.html' || c.req.path === '/sw.js') {
+      c.header('Cache-Control', 'no-cache');
+    }
+  });
   app.use('/*', serveStatic({ root: clientDist }));
   app.get('*', (c) => {
     const html = fs.readFileSync(path.join(clientDist, 'index.html'), 'utf8');
+    c.header('Cache-Control', 'no-cache');
     return c.html(html);
   });
 }
+
+enforceCacheLimits();
 
 const port = Number(process.env.PORT ?? 3001);
 const host = process.env.HOST ?? '127.0.0.1';

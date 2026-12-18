@@ -4,6 +4,7 @@ import { CatalogUpdateModal } from './components/CatalogUpdateModal';
 import { HomePage } from './components/HomePage';
 import { ReaderPage } from './components/ReaderPage';
 import { SeriesPage } from './components/SeriesPage';
+import { SettingsModal } from './components/SettingsModal';
 import { TopBar } from './components/TopBar';
 
 type BeforeInstallPromptEvent = Event & {
@@ -41,6 +42,7 @@ export function App() {
   const [route, setRoute] = useState<Route>(parseLocation);
   const [searchQuery, setSearchQuery] = useState('');
   const [catalogOpen, setCatalogOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [catalogStatus, setCatalogStatus] = useState<CatalogStatus | null>(null);
   const [catalogUpdating, setCatalogUpdating] = useState(false);
   const [refreshTrigger, setRefreshTrigger] = useState(0);
@@ -157,6 +159,7 @@ export function App() {
           navigate('/');
         }}
         onOpenCatalog={() => setCatalogOpen(true)}
+        onOpenSettings={() => setSettingsOpen(true)}
         catalogUpdating={catalogUpdating}
         onInstallApp={installPrompt ? () => void handleInstallApp() : undefined}
       />
@@ -186,6 +189,12 @@ export function App() {
         status={catalogStatus}
         onStatusChange={setCatalogStatus}
         onCatalogUpdated={() => setRefreshTrigger((n) => n + 1)}
+      />
+
+      <SettingsModal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        onHistoryCleared={() => setRefreshTrigger((n) => n + 1)}
       />
     </div>
   );

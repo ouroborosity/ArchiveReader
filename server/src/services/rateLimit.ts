@@ -5,7 +5,7 @@ export function sleep(ms: number): Promise<void> {
 export async function fetchWithRetry(
   url: string,
   init?: RequestInit,
-  opts: { retries?: number; baseDelayMs?: number } = {}
+  opts: { retries?: number; baseDelayMs?: number; timeoutMs?: number } = {}
 ): Promise<Response> {
   const retries = opts.retries ?? 3;
   const baseDelayMs = opts.baseDelayMs ?? 1200;
@@ -13,7 +13,11 @@ export async function fetchWithRetry(
   let lastErr: unknown;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
-      const res = await fetch(url, init);
+      const attemptInit: RequestInit | undefined =
+        opts.timeoutMs && !init?.signal
+          ? { ...init, signal: AbortSignal.timeout(opts.timeoutMs) }
+          : init;
+      const res = await fetch(url, attemptInit);
       if (res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504) {
         if (attempt < retries) {
           const retryAfter = res.headers.get('retry-after');

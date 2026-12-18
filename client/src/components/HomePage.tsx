@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import {
   api,
+  coverUrl,
   type AvailableFilters,
   type CatalogStatus,
   type FeaturedMagazine,
@@ -19,6 +20,7 @@ import {
   type SearchFilters,
   type Series,
 } from '../api';
+import { ReadingHistoryModal } from './ReadingHistoryModal';
 
 interface HomePageProps {
   searchQuery: string;
@@ -51,6 +53,8 @@ export function HomePage({
   const [seriesList, setSeriesList] = useState<Series[]>([]);
   const [featured, setFeatured] = useState<FeaturedMagazine[]>([]);
   const [recent, setRecent] = useState<RecentReadingItem[]>([]);
+  const [recentTotalCount, setRecentTotalCount] = useState(0);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [sort, setSort] = useState<'popular' | 'issues' | 'name' | 'year'>('popular');
   const [loading, setLoading] = useState(true);
   const [hasLoaded, setHasLoaded] = useState(false);
@@ -68,7 +72,6 @@ export function HomePage({
     (filters.decade ? 1 : 0) +
     (filters.minIssues && filters.minIssues > 1 ? 1 : 0) +
     (filters.topic ? 1 : 0) +
-    (filters.country ? 1 : 0) +
     (filters.language ? 1 : 0) +
     (filters.publisher ? 1 : 0) +
     (filters.openOnly ? 1 : 0);
@@ -90,13 +93,16 @@ export function HomePage({
         Promise.all([
           api.getSeriesList(searchQuery.trim(), sort, filters),
           searchQuery.trim() ? Promise.resolve(null) : api.getFeatured(),
-          searchQuery.trim() ? Promise.resolve(null) : api.getRecentReading(),
+          searchQuery.trim() ? Promise.resolve(null) : api.getRecentReading({ limit: 8 }),
         ])
           .then(([sRes, fRes, rRes]) => {
             if (cancelled) return;
             setSeriesList(sRes.series);
             if (fRes) setFeatured(fRes.featured);
-            if (rRes) setRecent(rRes.recent);
+            if (rRes) {
+              setRecent(rRes.recent);
+              setRecentTotalCount(rRes.totalCount);
+            }
             setHasLoaded(true);
           })
           .finally(() => {
@@ -195,21 +201,6 @@ export function HomePage({
           </select>
         )}
 
-        {availableFilters.countries.length > 0 && (
-          <select
-            value={filters.country ?? ''}
-            onChange={(e) => setFilters((f) => ({ ...f, country: e.target.value || undefined }))}
-            className="w-full rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-2 text-sm text-zinc-200 outline-none focus:border-amber-500 md:w-auto md:max-w-[160px] md:py-1 md:text-xs"
-          >
-            <option value="">All Countries</option>
-            {availableFilters.countries.map((c) => (
-              <option key={c} value={c}>
-                {c}
-              </option>
-            ))}
-          </select>
-        )}
-
         {availableFilters.languages.length > 0 && (
           <select
             value={filters.language ?? ''}
@@ -269,9 +260,19 @@ export function HomePage({
       {/* Continue Reading */}
       {!searchQuery.trim() && recent.length > 0 && !hasActiveFilters && (
         <section>
-          <div className="mb-4 flex items-center gap-2 text-xs font-semibold tracking-wider text-zinc-400 uppercase">
-            <Clock className="h-3.5 w-3.5 text-amber-400" />
-            Continue Reading
+          <div className="mb-4 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-semibold tracking-wider text-zinc-400 uppercase">
+              <Clock className="h-3.5 w-3.5 text-amber-400" />
+              Continue Reading
+            </div>
+            <button
+              type="button"
+              onClick={() => setHistoryOpen(true)}
+              className="flex items-center gap-1 text-xs font-medium text-zinc-400 transition hover:text-amber-300"
+            >
+              <span>View more{recentTotalCount > 8 ? ` (${recentTotalCount})` : ''}</span>
+              <ArrowRight className="h-3.5 w-3.5" />
+            </button>
           </div>
           <div className="flex gap-3 overflow-x-auto pb-2 snap-x snap-mandatory">
             {recent.map((item) => {
@@ -280,37 +281,60 @@ export function HomePage({
                   ? Math.min(100, Math.round(((item.current_page + 1) / item.total_pages) * 100))
                   : 0;
               return (
-                <button
+                <div
                   key={item.identifier}
-                  onClick={() => onOpenReader(item.identifier, item.series_name || item.title)}
-                  className="group flex w-64 shrink-0 snap-start items-center gap-3.5 rounded-xl border border-zinc-800/80 bg-[#171a21] p-3 text-left transition hover:border-amber-500/40 hover:bg-[#1c2029] sm:w-72"
+                  className="group relative flex w-64 shrink-0 snap-start rounded-xl border border-zinc-800/80 bg-[#171a21] transition hover:border-amber-500/40 hover:bg-[#1c2029] sm:w-72"
                 >
-                  <img
-                    src={`/api/img/${encodeURIComponent(item.identifier)}`}
-                    alt={item.title}
-                    className="h-20 w-14 shrink-0 rounded-md bg-zinc-900 object-cover ring-1 ring-zinc-800"
-                    loading="lazy"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-xs font-medium text-amber-400">
-                      {item.series_name}
-                    </div>
-                    <div className="mt-0.5 line-clamp-2 text-sm font-medium text-zinc-100 group-hover:text-white">
-                      {item.title}
-                    </div>
-                    <div className="mt-2 flex items-center gap-2">
-                      <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-zinc-800">
-                        <div
-                          className="h-full rounded-full bg-amber-500"
-                          style={{ width: `${pct}%` }}
-                        />
+                  <button
+                    type="button"
+                    onClick={() => onOpenReader(item.identifier, item.series_name || item.title)}
+                    className="flex min-w-0 flex-1 items-center gap-3.5 p-3 pr-8 text-left"
+                  >
+                    <img
+                      src={coverUrl(item.identifier)}
+                      alt={item.title}
+                      className="h-20 w-14 shrink-0 rounded-md bg-zinc-900 object-cover ring-1 ring-zinc-800"
+                      loading="lazy"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-xs font-medium text-amber-400">
+                        {item.series_name}
                       </div>
-                      <span className="font-mono-code text-[11px] text-zinc-400">
-                        p.{item.current_page + 1}
-                      </span>
+                      <div className="mt-0.5 line-clamp-2 text-sm font-medium text-zinc-100 group-hover:text-white">
+                        {item.title}
+                      </div>
+                      <div className="mt-2 flex items-center gap-2">
+                        <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-zinc-800">
+                          <div
+                            className="h-full rounded-full bg-amber-500"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                        <span className="font-mono-code text-[11px] text-zinc-400">
+                          p.{item.current_page + 1}
+                        </span>
+                      </div>
                     </div>
-                  </div>
-                </button>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void api
+                        .removeReadingHistoryItem(item.identifier)
+                        .then(() => api.getRecentReading({ limit: 8 }))
+                        .then((rRes) => {
+                          setRecent(rRes.recent);
+                          setRecentTotalCount(rRes.totalCount);
+                        })
+                        .catch(() => {});
+                    }}
+                    title="Remove from history"
+                    aria-label="Remove from history"
+                    className="absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded-md text-zinc-500 opacity-70 transition hover:bg-zinc-800 hover:text-zinc-200 group-hover:opacity-100"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               );
             })}
           </div>
@@ -403,7 +427,7 @@ export function HomePage({
                 <div className="relative aspect-[3/4] w-full overflow-hidden bg-zinc-900">
                   {s.cover_identifier ? (
                     <img
-                      src={`/api/img/${encodeURIComponent(s.cover_identifier)}`}
+                      src={coverUrl(s.cover_identifier)}
                       alt={s.name}
                       className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
                       loading="lazy"
@@ -469,6 +493,21 @@ export function HomePage({
           </div>
         </section>
       )}
+
+      <ReadingHistoryModal
+        open={historyOpen}
+        onClose={() => setHistoryOpen(false)}
+        onOpenReader={onOpenReader}
+        onHistoryChanged={() => {
+          void api
+            .getRecentReading({ limit: 8 })
+            .then((rRes) => {
+              setRecent(rRes.recent);
+              setRecentTotalCount(rRes.totalCount);
+            })
+            .catch(() => {});
+        }}
+      />
     </main>
   );
 }

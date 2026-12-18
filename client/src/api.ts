@@ -221,6 +221,34 @@ export interface ReaderManifest {
   pages: Array<{ index: number; width: number; height: number; label: string }>;
 }
 
+export interface CacheSettings {
+  coversLimitMb: number;
+  pagesLimitMb: number;
+}
+
+export interface CacheDirStats {
+  fileCount: number;
+  totalBytes: number;
+}
+
+export interface CacheStats {
+  covers: CacheDirStats;
+  pages: CacheDirStats;
+  manifests: CacheDirStats;
+  totalBytes: number;
+}
+
+export interface AppSettingsResponse {
+  cache: CacheSettings;
+  cacheStats: CacheStats;
+  readingHistoryCount: number;
+}
+
+export function coverUrl(identifier: string): string {
+  const base = `/api/img/${encodeURIComponent(identifier)}`;
+  return identifier.includes('/') ? `${base}?v=2` : base;
+}
+
 async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     ...init,
@@ -318,7 +346,21 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(patch),
     }),
-  getRecentReading: () => apiJson<{ recent: RecentReadingItem[] }>('/api/reading/recent'),
+  getRecentReading: (opts?: { limit?: number; all?: boolean }) => {
+    const qs = opts?.all
+      ? 'all=1'
+      : `limit=${opts?.limit ?? 8}`;
+    return apiJson<{ recent: RecentReadingItem[]; totalCount: number }>(
+      `/api/reading/recent?${qs}`
+    );
+  },
+  removeReadingHistoryItem: (identifier: string) =>
+    apiJson<{ deleted: boolean; totalCount: number }>(
+      `/api/reading/${encodeURIComponent(identifier)}`,
+      { method: 'DELETE' }
+    ),
+  clearReadingHistory: () =>
+    apiJson<{ deletedCount: number }>('/api/reading', { method: 'DELETE' }),
   getCatalogStatus: () => apiJson<CatalogStatus>('/api/catalog/status'),
   saveCatalogSettings: (manifestUrl: string) =>
     apiJson<{ manifestUrl: string }>('/api/catalog/settings', {
@@ -353,5 +395,16 @@ export const api = {
     apiJson<{ progress: { currentPage: number; totalPages: number; bookmarks: number[] } }>(
       `/api/reader/${encodeURIComponent(identifier)}/progress`,
       { method: 'PUT', body: JSON.stringify(body) }
+    ),
+  getSettings: () => apiJson<AppSettingsResponse>('/api/settings'),
+  updateSettings: (body: { cache?: Partial<CacheSettings> }) =>
+    apiJson<AppSettingsResponse>('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  clearCache: (target: 'covers' | 'pages' | 'manifests' | 'all' = 'all') =>
+    apiJson<{ deletedFiles: number; freedBytes: number; cacheStats: CacheStats }>(
+      '/api/settings/cache/clear',
+      { method: 'POST', body: JSON.stringify({ target }) }
     ),
 };

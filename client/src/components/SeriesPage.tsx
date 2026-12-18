@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import {
   api,
+  coverUrl,
   type Cadence,
   type Issue,
   type Series,
@@ -240,7 +241,7 @@ export function SeriesPage({ seriesId, nameHint, onBack, onOpenReader }: SeriesP
               <img
                 src={
                   series.cover_identifier
-                    ? `/api/img/${encodeURIComponent(series.cover_identifier)}`
+                    ? coverUrl(series.cover_identifier)
                     : series.wiki_thumbnail!
                 }
                 alt={series.name}
@@ -450,7 +451,7 @@ export function SeriesPage({ seriesId, nameHint, onBack, onOpenReader }: SeriesP
                       />
                       {cand.cover_identifier && (
                         <img
-                          src={`/api/img/${encodeURIComponent(cand.cover_identifier)}`}
+                          src={coverUrl(cand.cover_identifier)}
                           alt={cand.name}
                           className="h-12 w-9 shrink-0 rounded bg-zinc-900 object-cover"
                           loading="lazy"
@@ -1107,7 +1108,7 @@ function IssueCard({
         className="relative aspect-[3/4] w-full overflow-hidden bg-zinc-900 text-left"
       >
         <img
-          src={`/api/img/${encodeURIComponent(issue.identifier)}`}
+          src={coverUrl(issue.identifier)}
           alt={issue.title}
           className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
           loading="lazy"

@@ -16,7 +16,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { api, type Issue, type ReaderManifest } from '../api';
+import { api, coverUrl, type Issue, type ReaderManifest } from '../api';
 
 interface ReaderPageProps {
   identifier: string;
@@ -47,6 +47,9 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
   const [chromeVisible, setChromeVisible] = useState(true);
   const [showFilmstrip, setShowFilmstrip] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [displayedSpread, setDisplayedSpread] = useState<{ pages: number[]; width: number } | null>(null);
+  const [spreadLoading, setSpreadLoading] = useState(false);
+  const [retryKey, setRetryKey] = useState(0);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -129,7 +132,7 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
     return () => {
       cancelled = true;
     };
-  }, [identifier]);
+  }, [identifier, retryKey]);
 
   // Save reading progress (debounced)
   useEffect(() => {
@@ -178,6 +181,53 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
     : zoom > 1.3
     ? 2000
     : 1200;
+
+  useEffect(() => {
+    setDisplayedSpread(null);
+    setSpreadLoading(false);
+  }, [identifier]);
+
+  useEffect(() => {
+    if (viewMode === 'scroll') {
+      setDisplayedSpread(null);
+      setSpreadLoading(false);
+    }
+  }, [viewMode]);
+
+  // Preload all visible pages together so spreads render atomically without snapping
+  useEffect(() => {
+    if (!manifest || viewMode === 'scroll' || visiblePages.length === 0) return;
+    let cancelled = false;
+    const loadingTimer = setTimeout(() => {
+      if (!cancelled) setSpreadLoading(true);
+    }, 180);
+
+    const loadPage = (pageIdx: number) =>
+      new Promise<void>((resolve) => {
+        const img = new Image();
+        img.onload = () => {
+          if (typeof img.decode === 'function') {
+            img.decode().catch(() => {}).finally(resolve);
+          } else {
+            resolve();
+          }
+        };
+        img.onerror = () => resolve();
+        img.src = `/api/reader/${encodeURIComponent(identifier)}/page/${pageIdx}?w=${requestedWidth}`;
+      });
+
+    void Promise.all(visiblePages.map(loadPage)).then(() => {
+      if (cancelled) return;
+      clearTimeout(loadingTimer);
+      setSpreadLoading(false);
+      setDisplayedSpread({ pages: visiblePages, width: requestedWidth });
+    });
+
+    return () => {
+      cancelled = true;
+      clearTimeout(loadingTimer);
+    };
+  }, [identifier, manifest, viewMode, visiblePages, requestedWidth]);
 
   // Prefetch next 3 pages & previous 1 page
   useEffect(() => {
@@ -284,7 +334,7 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
         )}
         {!coverFailed && (
           <img
-            src={`/api/img/${encodeURIComponent(identifier)}`}
+            src={coverUrl(identifier)}
             alt={magazineName ?? 'Issue cover'}
             onError={() => setCoverFailed(true)}
             className="mt-5 h-64 w-auto max-w-[220px] rounded-xl bg-zinc-900 object-contain shadow-2xl ring-1 ring-zinc-800 sm:h-72"
@@ -313,6 +363,13 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
             className="rounded-lg bg-zinc-800 px-4 py-2 text-sm text-zinc-200 hover:bg-zinc-700"
           >
             Go Back
+          </button>
+          <button
+            onClick={() => setRetryKey((k) => k + 1)}
+            className="flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-4 py-2 text-sm text-zinc-200 hover:bg-zinc-800"
+          >
+            <RotateCcw className="h-4 w-4" />
+            Try Again
           </button>
           <a
             href={`https://archive.org/details/${identifier.split('/').map(encodeURIComponent).join('/')}`}
@@ -705,20 +762,37 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
               transformOrigin: 'center center',
             }}
           >
-            {visiblePages.map((pageIdx) => (
-              <img
-                key={pageIdx}
-                src={`/api/reader/${encodeURIComponent(identifier)}/page/${pageIdx}?w=${requestedWidth}`}
-                alt={`Page ${pageIdx + 1}`}
-                draggable={false}
-                onClick={() => {
-                  if (Date.now() - lastTouchTimeRef.current < 500) return;
-                  setChromeVisible((v) => !v);
-                }}
-                className="max-h-full w-auto max-w-full rounded-sm bg-zinc-900 object-contain shadow-2xl shadow-black/80"
-              />
-            ))}
+            {!displayedSpread ? (
+              <Loader2 className="h-6 w-6 animate-spin text-amber-400" />
+            ) : (
+              displayedSpread.pages.map((pageIdx) => {
+                const pageMeta = manifest.pages[pageIdx];
+                return (
+                  <img
+                    key={pageIdx}
+                    src={`/api/reader/${encodeURIComponent(identifier)}/page/${pageIdx}?w=${displayedSpread.width}`}
+                    alt={`Page ${pageIdx + 1}`}
+                    draggable={false}
+                    style={{
+                      aspectRatio: pageMeta ? `${pageMeta.width} / ${pageMeta.height}` : undefined,
+                    }}
+                    onClick={() => {
+                      if (Date.now() - lastTouchTimeRef.current < 500) return;
+                      setChromeVisible((v) => !v);
+                    }}
+                    className="max-h-full w-auto max-w-full rounded-sm bg-zinc-900 object-contain shadow-2xl shadow-black/80"
+                  />
+                );
+              })
+            )}
           </div>
+
+          {displayedSpread && spreadLoading && (
+            <div className="pointer-events-none absolute right-4 top-4 z-20 flex items-center gap-1.5 rounded-full border border-zinc-700/80 bg-zinc-900/90 px-2.5 py-1 text-[11px] text-zinc-300 shadow-lg backdrop-blur-xs">
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-400" />
+              <span>Loading spread...</span>
+            </div>
+          )}
         </div>
       )}
 

@@ -1,5 +1,5 @@
-const SHELL_CACHE = 'ar-shell-v1';
-const MEDIA_CACHE = 'ar-media-v1';
+const SHELL_CACHE = 'ar-shell-v2';
+const MEDIA_CACHE = 'ar-media-v2';
 
 const PRECACHE_URLS = [
   '/',
@@ -43,7 +43,8 @@ self.addEventListener('fetch', (event) => {
         const cached = await cache.match(request);
         if (cached) return cached;
         const response = await fetch(request);
-        if (response.ok) {
+        const cacheControl = response.headers.get('cache-control') || '';
+        if (response.ok && !cacheControl.includes('max-age=300')) {
           cache.put(request, response.clone());
         }
         return response;
@@ -75,7 +76,8 @@ self.addEventListener('fetch', (event) => {
         const cached = await cache.match(request);
         if (cached) return cached;
         const response = await fetch(request);
-        if (response.ok) {
+        const cacheControl = response.headers.get('cache-control') || '';
+        if (response.ok && !cacheControl.includes('max-age=300')) {
           cache.put(request, response.clone());
         }
         return response;

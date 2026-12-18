@@ -107,7 +107,7 @@ async function runCatalogUpdate(overrideUrl?: string): Promise<{
 
   try {
     if (/^https?:\/\//i.test(gzUrl)) {
-      const res = await fetchWithRetry(gzUrl, { signal: AbortSignal.timeout(180_000) });
+      const res = await fetchWithRetry(gzUrl, undefined, { timeoutMs: 180_000 });
       if (!res.ok || !res.body) {
         throw new Error(`Catalog download HTTP ${res.status}`);
       }

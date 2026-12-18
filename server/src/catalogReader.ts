@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import { CATALOG_DB_PATH, LEGACY_DB_PATH } from './paths.js';
+import { normalizeLanguage } from './services/language.js';
 import type { IssueRow, SeriesRow } from './types.js';
 import {
   getMergedSourceIdsSet,
@@ -10,6 +11,7 @@ import {
 } from './userDb.js';
 
 let catalogDb: DatabaseSync | null = null;
+let languageReverseMap: Map<string, string[]> | null = null;
 
 function ensureCatalogFile(): void {
   if (!fs.existsSync(CATALOG_DB_PATH) && fs.existsSync(LEGACY_DB_PATH)) {
@@ -34,6 +36,7 @@ export function getCatalogDb(): DatabaseSync | null {
 }
 
 export function closeCatalogDb(): void {
+  languageReverseMap = null;
   if (catalogDb) {
     try {
       catalogDb.close();
@@ -240,8 +243,16 @@ export function searchSeriesLocal(
     params.push(`%${filters.country.toLowerCase()}%`);
   }
   if (filters.language) {
-    whereClauses.push("LOWER(COALESCE(s.language, '')) LIKE ?");
-    params.push(`%${filters.language.toLowerCase()}%`);
+    const normLang = normalizeLanguage(filters.language) ?? filters.language.trim();
+    const rawValues = getLanguageReverseMap(db).get(normLang.toLowerCase());
+    if (rawValues && rawValues.length > 0) {
+      const placeholders = rawValues.map(() => '?').join(', ');
+      whereClauses.push(`s.language IN (${placeholders})`);
+      params.push(...rawValues);
+    } else {
+      whereClauses.push("LOWER(COALESCE(s.language, '')) LIKE ?");
+      params.push(`%${filters.language.toLowerCase()}%`);
+    }
   }
   if (filters.publisher) {
     whereClauses.push("LOWER(COALESCE(s.publisher, '')) LIKE ?");
@@ -290,6 +301,32 @@ export function searchSeriesLocal(
   return rows.filter((r) => !mergedAway.has(r.id)).map(overlaySeriesPref);
 }
 
+function getLanguageReverseMap(db: DatabaseSync): Map<string, string[]> {
+  if (languageReverseMap) return languageReverseMap;
+  const map = new Map<string, string[]>();
+  const rows = db
+    .prepare(
+      "SELECT DISTINCT language as val FROM series WHERE language IS NOT NULL AND language != '' AND issue_count > 0"
+    )
+    .all() as Array<{ val: string }>;
+
+  for (const r of rows) {
+    const seenForRow = new Set<string>();
+    for (const part of r.val.split(',')) {
+      const norm = normalizeLanguage(part);
+      if (!norm) continue;
+      const key = norm.toLowerCase();
+      if (seenForRow.has(key)) continue;
+      seenForRow.add(key);
+      const list = map.get(key) ?? [];
+      list.push(r.val);
+      map.set(key, list);
+    }
+  }
+  languageReverseMap = map;
+  return map;
+}
+
 export function getAvailableFilters(): {
   topics: string[];
   countries: string[];
@@ -301,7 +338,7 @@ export function getAvailableFilters(): {
     return { topics: [], countries: [], languages: [], publishers: [] };
   }
 
-  const countFacets = (col: 'topics' | 'country' | 'language' | 'publisher'): string[] => {
+  const countFacets = (col: 'topics' | 'country' | 'publisher'): string[] => {
     const rows = db
       .prepare(`SELECT ${col} as val FROM series WHERE ${col} IS NOT NULL AND ${col} != '' AND issue_count > 0`)
       .all() as Array<{ val: string }>;
@@ -320,10 +357,32 @@ export function getAvailableFilters(): {
       .map((e) => e[0]);
   };
 
+  const countNormalizedLanguages = (): string[] => {
+    const rows = db
+      .prepare(
+        "SELECT language as val FROM series WHERE language IS NOT NULL AND language != '' AND issue_count > 0"
+      )
+      .all() as Array<{ val: string }>;
+    const freq = new Map<string, number>();
+    for (const r of rows) {
+      const seenInSeries = new Set<string>();
+      for (const part of r.val.split(',')) {
+        const norm = normalizeLanguage(part);
+        if (!norm || seenInSeries.has(norm)) continue;
+        seenInSeries.add(norm);
+        freq.set(norm, (freq.get(norm) ?? 0) + 1);
+      }
+    }
+    return Array.from(freq.entries())
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .slice(0, 30)
+      .map((e) => e[0]);
+  };
+
   return {
     topics: countFacets('topics'),
     countries: countFacets('country'),
-    languages: countFacets('language'),
+    languages: countNormalizedLanguages(),
     publishers: countFacets('publisher'),
   };
 }
