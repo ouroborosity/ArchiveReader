@@ -1,0 +1,74 @@
+name: Release Portable App
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-portable:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install & build client
+        run: |
+          npm --prefix client ci
+          npm --prefix client run build
+
+      - name: Run Rust workspace tests
+        run: cargo test --workspace
+
+      - name: Build release binary
+        run: cargo build --release -p archive-reader
+
+      - name: Package portable zip
+        shell: pwsh
+        run: |
+          $stage = "release-stage/ArchiveReader"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item target/release/ArchiveReader.exe $stage/
+          Copy-Item target/release/WebView2Loader.dll $stage/
+          @"
+ArchiveReader (Portable Windows x64)
+====================================
+
+1. Double-click ArchiveReader.exe to launch the desktop app.
+2. Everything is 100% portable: your catalog database, reading progress,
+   cached covers/pages, and WebView2 profile are stored in the `data/`
+   folder right next to ArchiveReader.exe.
+3. On first launch, open Catalog -> Check for Update -> Download & Update
+   to pull the latest magazine catalog.
+"@ | Set-Content -Path "$stage/README.txt" -Encoding UTF8
+
+          Compress-Archive -Path "$stage/*" -DestinationPath "ArchiveReader-windows-x64-portable.zip" -Force
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ArchiveReader-windows-x64-portable
+          path: ArchiveReader-windows-x64-portable.zip
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          if (gh release view $tag 2>$null) {
+            gh release upload $tag ArchiveReader-windows-x64-portable.zip --clobber
+          } else {
+            gh release create $tag ArchiveReader-windows-x64-portable.zip --title "$tag" --generate-notes
+          }

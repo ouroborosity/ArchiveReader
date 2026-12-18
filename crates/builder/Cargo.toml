@@ -1,0 +1,24 @@
+[package]
+name = "archive-builder"
+version = "1.0.0"
+edition = "2021"
+
+[[bin]]
+name = "archive-builder"
+path = "src/main.rs"
+
+[dependencies]
+archive-core = { path = "../core" }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+fancy-regex = "0.14"
+flate2 = "1.0"
+hex = "0.4"
+regex = "1.11"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+rusqlite = { version = "0.34", features = ["bundled"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+tokio = { version = "1.43", features = ["full"] }
+unicode-normalization = "0.1"
+urlencoding = "2.1"

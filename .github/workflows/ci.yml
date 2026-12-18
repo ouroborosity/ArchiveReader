@@ -8,26 +8,28 @@ on:
 
 jobs:
   test-and-build:
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     steps:
+      - uses: actions/checkout@v4
+
       - uses: actions/setup-node@v4
         with:
           node-version: 24
 
-      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
 
-      - name: Install dependencies
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install client dependencies
+        run: npm --prefix client ci
+
+      - name: Typecheck & build client
         run: |
-          npm ci
-          npm --prefix builder ci
-          npm --prefix server ci
-          npm --prefix client ci
+          npm --prefix client run typecheck
+          npm --prefix client run build
 
-      - name: Run unit tests
-        run: npm test
+      - name: Run Rust workspace tests
+        run: cargo test --workspace
 
-      - name: Typecheck
-        run: npm run typecheck
-
-      - name: Production build
-        run: npm run build
+      - name: Check Rust workspace
+        run: cargo check --workspace

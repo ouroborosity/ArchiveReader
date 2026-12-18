@@ -30,12 +30,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
 
-      - name: Install builder dependencies
-        run: npm --prefix builder ci
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build archive-builder
+        run: cargo build --release -p archive-builder
 
       - name: Seed existing catalog (for incremental sync)
         if: ${{ inputs.full_rebuild != true }}
@@ -52,19 +52,19 @@ jobs:
       - name: Sync catalog
         run: |
           if [ "${{ inputs.full_rebuild }}" = "true" ]; then
-            npm run builder:sync -- --full --reset
+            ./target/release/archive-builder sync --full --reset
           else
-            npm run builder:sync
+            ./target/release/archive-builder sync
           fi
 
       - name: Reorganize catalog
         if: ${{ inputs.reorganize == true }}
-        run: npm run builder:reorganize
+        run: ./target/release/archive-builder reorganize
 
       - name: Export release artifacts
         run: |
-          npm run builder:export -- --base-url="https://github.com/${{ github.repository }}/releases/download/catalog-latest"
-          npm run builder:status
+          ./target/release/archive-builder export --base-url="https://github.com/${{ github.repository }}/releases/download/catalog-latest"
+          ./target/release/archive-builder status
 
       - name: Publish to catalog-latest release
         env:

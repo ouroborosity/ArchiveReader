@@ -4,17 +4,18 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "concurrently -n API,WEB -c yellow,cyan \"npm --prefix server run dev\" \"npm --prefix client run dev\"",
-    "build": "npm --prefix client run build && npm --prefix server run typecheck && npm --prefix builder run typecheck",
-    "test": "npm --prefix builder test && npm --prefix server test",
-    "typecheck": "npm --prefix builder run typecheck && npm --prefix server run typecheck && npm --prefix client run typecheck",
-    "start": "npm --prefix server start",
-    "builder:status": "npm --prefix builder run cli -- status",
-    "builder:sync": "npm --prefix builder run cli -- sync",
-    "builder:backfill": "npm --prefix builder run cli -- backfill",
-    "builder:unpack": "npm --prefix builder run cli -- unpack",
-    "builder:reorganize": "npm --prefix builder run cli -- reorganize",
-    "builder:export": "npm --prefix builder run cli -- export"
+    "dev": "concurrently -n API,WEB -c yellow,cyan \"cargo run -p archive-reader -- --headless\" \"npm --prefix client run dev\"",
+    "dev:tauri": "npm --prefix client run build && cargo run -p archive-reader",
+    "build": "npm --prefix client run build && cargo build --release --workspace",
+    "test": "cargo test --workspace",
+    "typecheck": "npm --prefix client run typecheck && cargo check --workspace",
+    "start": "npm --prefix client run build && cargo run --release -p archive-reader",
+    "builder:status": "cargo run --release -p archive-builder -- status",
+    "builder:sync": "cargo run --release -p archive-builder -- sync",
+    "builder:backfill": "cargo run --release -p archive-builder -- backfill",
+    "builder:unpack": "cargo run --release -p archive-builder -- unpack",
+    "builder:reorganize": "cargo run --release -p archive-builder -- reorganize",
+    "builder:export": "cargo run --release -p archive-builder -- export"
   },
   "devDependencies": {
     "concurrently": "^9.1.2"
