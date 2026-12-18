@@ -40,7 +40,9 @@ jobs:
           $stage = "release-stage/ArchiveReader"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item target/release/ArchiveReader.exe $stage/
-          Copy-Item target/release/WebView2Loader.dll $stage/
+          if (Test-Path target/release/WebView2Loader.dll) {
+            Copy-Item target/release/WebView2Loader.dll $stage/
+          }
           @(
             "ArchiveReader (Portable Windows x64)"
             "===================================="

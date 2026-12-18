@@ -78,7 +78,7 @@ ArchiveReader/
 
 ## Publishing a Release on GitHub
 
-This repository includes [`.github/workflows/release.yml`](.github/workflows/release.yml). Whenever you push a version tag starting with `v`, GitHub Actions automatically builds `client/dist`, compiles `ArchiveReader.exe`, packages `ArchiveReader-windows-x64-portable.zip` (`ArchiveReader.exe`, `WebView2Loader.dll`, and `README.txt`), and publishes a GitHub Release:
+This repository includes [`.github/workflows/release.yml`](.github/workflows/release.yml). Whenever you push a version tag starting with `v`, GitHub Actions automatically builds `client/dist`, compiles `ArchiveReader.exe`, packages `ArchiveReader-windows-x64-portable.zip` (`ArchiveReader.exe` and `README.txt`), and publishes a GitHub Release:
 
 ```bash
 git tag v1.0.0
