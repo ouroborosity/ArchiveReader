@@ -173,6 +173,7 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
           TAG="${{ github.ref_name }}"
           WIN_ZIP="release-assets/ArchiveReader-windows-x64-portable/ArchiveReader-windows-x64-portable.zip"
