@@ -41,17 +41,17 @@ jobs:
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item target/release/ArchiveReader.exe $stage/
           Copy-Item target/release/WebView2Loader.dll $stage/
-          @"
-ArchiveReader (Portable Windows x64)
-====================================
-
-1. Double-click ArchiveReader.exe to launch the desktop app.
-2. Everything is 100% portable: your catalog database, reading progress,
-   cached covers/pages, and WebView2 profile are stored in the `data/`
-   folder right next to ArchiveReader.exe.
-3. On first launch, open Catalog -> Check for Update -> Download & Update
-   to pull the latest magazine catalog.
-"@ | Set-Content -Path "$stage/README.txt" -Encoding UTF8
+          @(
+            "ArchiveReader (Portable Windows x64)"
+            "===================================="
+            ""
+            "1. Double-click ArchiveReader.exe to launch the desktop app."
+            "2. Everything is 100% portable: your catalog database, reading progress,"
+            "   cached covers/pages, and WebView2 profile are stored in the data/"
+            "   folder right next to ArchiveReader.exe."
+            "3. On first launch, open Catalog -> Check for Update -> Download & Update"
+            "   to pull the latest magazine catalog."
+          ) -join "`r`n" | Set-Content -Path "$stage/README.txt" -Encoding UTF8
 
           Compress-Archive -Path "$stage/*" -DestinationPath "ArchiveReader-windows-x64-portable.zip" -Force
 
@@ -63,6 +63,7 @@ ArchiveReader (Portable Windows x64)
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
