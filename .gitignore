@@ -2,5 +2,6 @@ node_modules/
 dist/
 data/
 /target
+/src-tauri/gen/android
 .DS_Store
 *.log

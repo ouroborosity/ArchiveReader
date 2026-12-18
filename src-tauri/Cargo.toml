@@ -3,6 +3,10 @@ name = "archive-reader"
 version = "1.0.0"
 edition = "2021"
 
+[lib]
+name = "archive_reader_lib"
+crate-type = ["rlib"]
+
 [[bin]]
 name = "ArchiveReader"
 path = "src/main.rs"

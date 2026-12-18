@@ -63,15 +63,121 @@ jobs:
           name: ArchiveReader-windows-x64-portable
           path: ArchiveReader-windows-x64-portable.zip
 
+  build-android-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Set Android SDK & NDK environment
+        run: |
+          ANDROID_HOME="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          NDK_VERSION=$(ls "$ANDROID_HOME/ndk" | sort -V | tail -n 1)
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+
+      - name: Install & build client
+        run: |
+          npm --prefix client ci
+          npm --prefix client run build
+
+      - name: Initialize Tauri Android project
+        run: npx --yes @tauri-apps/cli@2 android init --ci
+
+      - name: Allow localhost HTTP in AndroidManifest
+        run: |
+          MANIFEST="src-tauri/gen/android/app/src/main/AndroidManifest.xml"
+          if ! grep -q 'usesCleartextTraffic' "$MANIFEST"; then
+            sed -i 's/<application/<application android:usesCleartextTraffic="true"/' "$MANIFEST"
+          fi
+
+      - name: Enable cdylib for Android
+        run: sed -i 's/crate-type = \["rlib"\]/crate-type = ["staticlib", "cdylib", "rlib"]/' src-tauri/Cargo.toml
+
+      - name: Build Android APK (aarch64)
+        run: npx --yes @tauri-apps/cli@2 android build --apk --target aarch64
+
+      - name: Align and sign APK
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          RAW_APK=$(find src-tauri/gen/android/app/build/outputs/apk -name "*.apk" | head -n 1)
+          if [ -z "$RAW_APK" ]; then
+            echo "No APK found in build outputs"
+            exit 1
+          fi
+          BUILD_TOOLS=$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -n 1)
+          ZIPALIGN="$ANDROID_HOME/build-tools/$BUILD_TOOLS/zipalign"
+          APKSIGNER="$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner"
+
+          "$ZIPALIGN" -f -p 4 "$RAW_APK" aligned.apk
+
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > release.keystore
+            "$APKSIGNER" sign \
+              --ks release.keystore \
+              --ks-pass "pass:$KEYSTORE_PASS" \
+              --ks-key-alias "$KEY_ALIAS" \
+              --key-pass "pass:$KEY_PASS" \
+              --out ArchiveReader-android-arm64.apk \
+              aligned.apk
+          else
+            keytool -genkeypair -v \
+              -keystore temp-release.keystore \
+              -alias archivereader \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass android -keypass android \
+              -dname "CN=ArchiveReader, O=ArchiveReader, C=US"
+            "$APKSIGNER" sign \
+              --ks temp-release.keystore \
+              --ks-pass pass:android \
+              --ks-key-alias archivereader \
+              --key-pass pass:android \
+              --out ArchiveReader-android-arm64.apk \
+              aligned.apk
+          fi
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ArchiveReader-android-arm64
+          path: ArchiveReader-android-arm64.apk
+
+  publish-release:
+    needs: [build-windows-portable, build-android-apk]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $tag = "${{ github.ref_name }}"
-          if (gh release view $tag 2>$null) {
-            gh release upload $tag ArchiveReader-windows-x64-portable.zip --clobber
-          } else {
-            gh release create $tag ArchiveReader-windows-x64-portable.zip --title "$tag" --generate-notes
-          }
+          TAG="${{ github.ref_name }}"
+          WIN_ZIP="release-assets/ArchiveReader-windows-x64-portable/ArchiveReader-windows-x64-portable.zip"
+          APK="release-assets/ArchiveReader-android-arm64/ArchiveReader-android-arm64.apk"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$WIN_ZIP" "$APK" --clobber
+          else
+            gh release create "$TAG" "$WIN_ZIP" "$APK" --title "$TAG" --generate-notes
+          fi

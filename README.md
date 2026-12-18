@@ -78,12 +78,17 @@ ArchiveReader/
 
 ## Publishing a Release on GitHub
 
-This repository includes [`.github/workflows/release.yml`](.github/workflows/release.yml). Whenever you push a version tag starting with `v`, GitHub Actions automatically builds `client/dist`, compiles `ArchiveReader.exe`, packages `ArchiveReader-windows-x64-portable.zip` (`ArchiveReader.exe` and `README.txt`), and publishes a GitHub Release:
+This repository includes [`.github/workflows/release.yml`](.github/workflows/release.yml). Whenever you push a version tag starting with `v`, GitHub Actions automatically builds both platforms in parallel and publishes them to the same GitHub Release:
+
+- `ArchiveReader-windows-x64-portable.zip` (`ArchiveReader.exe` and `README.txt`)
+- `ArchiveReader-android-arm64.apk` (signed Android arm64 APK)
 
 ```bash
 git tag v1.0.0
 git push origin v1.0.0
 ```
+
+*(Optional)* For persistent Android APK signing across upgrades, add `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` to your repository's GitHub Secrets. Otherwise, the workflow signs the APK with a temporary keystore.
 
 ---
 
