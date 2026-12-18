@@ -8,7 +8,9 @@ mod user_db;
 
 use api::{build_router, AppState};
 use archive_core::paths::AppPaths;
-use std::net::{SocketAddr, TcpListener as StdTcpListener};
+#[cfg(not(mobile))]
+use std::net::SocketAddr;
+use std::net::TcpListener as StdTcpListener;
 #[cfg(mobile)]
 use tauri::Manager;
 use tauri::{WebviewUrl, WebviewWindowBuilder};

@@ -94,9 +94,13 @@ jobs:
         run: |
           npm --prefix client ci
           npm --prefix client run build
+          npm install --no-save @tauri-apps/cli@2
+
+      - name: Enable cdylib for Android
+        run: sed -i 's/crate-type = \["rlib"\]/crate-type = ["staticlib", "cdylib", "rlib"]/' src-tauri/Cargo.toml
 
       - name: Initialize Tauri Android project
-        run: npx --yes @tauri-apps/cli@2 android init --ci
+        run: npm run tauri -- android init --ci
 
       - name: Allow localhost HTTP in AndroidManifest
         run: |
@@ -105,11 +109,8 @@ jobs:
             sed -i 's/<application/<application android:usesCleartextTraffic="true"/' "$MANIFEST"
           fi
 
-      - name: Enable cdylib for Android
-        run: sed -i 's/crate-type = \["rlib"\]/crate-type = ["staticlib", "cdylib", "rlib"]/' src-tauri/Cargo.toml
-
       - name: Build Android APK (aarch64)
-        run: npx --yes @tauri-apps/cli@2 android build --apk --target aarch64
+        run: npm run tauri -- android build --apk --target aarch64 --verbose
 
       - name: Align and sign APK
         env:
