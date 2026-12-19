@@ -322,11 +322,18 @@ pub async fn run_unpack_packs(
                 identifier,
                 sub_count,
                 parsed_sub_issues,
-            } => {
-                let _ = db.upsert_issues(&parsed_sub_issues);
-                let _ = db.delete_issue_by_id(&identifier);
-                let _ = db.mark_pack_checked(&identifier, sub_count);
-            }
+            } => match db.upsert_issues(&parsed_sub_issues) {
+                Ok(_) => {
+                    let _ = db.delete_issue_by_id(&identifier);
+                    let _ = db.mark_pack_checked(&identifier, sub_count);
+                }
+                Err(e) => {
+                    eprintln!(
+                        "[unpack] failed to upsert {} sub-issues for {identifier}: {e}; keeping parent pack",
+                        parsed_sub_issues.len()
+                    );
+                }
+            },
         }
     }
 

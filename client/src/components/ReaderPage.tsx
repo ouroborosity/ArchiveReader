@@ -306,7 +306,7 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
         const img = new Image();
         img.src = `/api/reader/${encodeURIComponent(identifier)}/page/${p}?w=${baseWidth}`;
       }
-    }, 180);
+    }, 350);
 
     return () => clearTimeout(timer);
   }, [identifier, manifest, currentPage, visiblePages, displayedSpread, viewMode, baseWidth]);

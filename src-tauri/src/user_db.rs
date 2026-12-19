@@ -1,6 +1,6 @@
 use archive_core::paths::AppPaths;
 use archive_core::types::{ReadingProgressRow, WikiFacts};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
@@ -51,6 +51,8 @@ pub struct IssueOverridePatch {
 pub struct UserDb {
     conn: Mutex<Connection>,
 }
+
+const IN_QUERY_CHUNK_SIZE: usize = 500;
 
 fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
@@ -214,20 +216,27 @@ impl UserDb {
         if identifiers.is_empty() {
             return map;
         }
-        let wanted: HashSet<&str> = identifiers.iter().map(String::as_str).collect();
+        let mut seen = HashSet::with_capacity(identifiers.len());
+        let unique: Vec<&str> = identifiers
+            .iter()
+            .map(String::as_str)
+            .filter(|id| seen.insert(*id))
+            .collect();
         let conn = self.conn.lock().unwrap();
-        if let Ok(mut stmt) =
-            conn.prepare("SELECT identifier, current_page, total_pages FROM reading_progress")
-        {
-            if let Ok(rows) = stmt.query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, i64>(2)?,
-                ))
-            }) {
-                for row in rows.flatten() {
-                    if wanted.contains(row.0.as_str()) {
+        for chunk in unique.chunks(IN_QUERY_CHUNK_SIZE) {
+            let placeholders = vec!["?"; chunk.len()].join(", ");
+            let sql = format!(
+                "SELECT identifier, current_page, total_pages FROM reading_progress WHERE identifier IN ({placeholders})"
+            );
+            if let Ok(mut stmt) = conn.prepare(&sql) {
+                if let Ok(rows) = stmt.query_map(params_from_iter(chunk.iter().copied()), |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?,
+                    ))
+                }) {
+                    for row in rows.flatten() {
                         map.insert(row.0, (row.1, row.2));
                     }
                 }
@@ -466,26 +475,33 @@ impl UserDb {
         if identifiers.is_empty() {
             return map;
         }
-        let wanted: HashSet<&str> = identifiers.iter().map(String::as_str).collect();
+        let mut seen = HashSet::with_capacity(identifiers.len());
+        let unique: Vec<&str> = identifiers
+            .iter()
+            .map(String::as_str)
+            .filter(|id| seen.insert(*id))
+            .collect();
         let conn = self.conn.lock().unwrap();
-        if let Ok(mut stmt) = conn.prepare(
-            "SELECT identifier, pub_year, pub_month, pub_month_end, volume, issue_number, is_special, special_label, updated_at FROM user_issue_overrides",
-        ) {
-            if let Ok(rows) = stmt.query_map([], |r| {
-                Ok(UserIssueOverrideRow {
-                    identifier: r.get(0)?,
-                    pub_year: r.get(1)?,
-                    pub_month: r.get(2)?,
-                    pub_month_end: r.get(3)?,
-                    volume: r.get(4)?,
-                    issue_number: r.get(5)?,
-                    is_special: r.get(6)?,
-                    special_label: r.get(7)?,
-                    updated_at: r.get(8)?,
-                })
-            }) {
-                for row in rows.flatten() {
-                    if wanted.contains(row.identifier.as_str()) {
+        for chunk in unique.chunks(IN_QUERY_CHUNK_SIZE) {
+            let placeholders = vec!["?"; chunk.len()].join(", ");
+            let sql = format!(
+                "SELECT identifier, pub_year, pub_month, pub_month_end, volume, issue_number, is_special, special_label, updated_at FROM user_issue_overrides WHERE identifier IN ({placeholders})"
+            );
+            if let Ok(mut stmt) = conn.prepare(&sql) {
+                if let Ok(rows) = stmt.query_map(params_from_iter(chunk.iter().copied()), |r| {
+                    Ok(UserIssueOverrideRow {
+                        identifier: r.get(0)?,
+                        pub_year: r.get(1)?,
+                        pub_month: r.get(2)?,
+                        pub_month_end: r.get(3)?,
+                        volume: r.get(4)?,
+                        issue_number: r.get(5)?,
+                        is_special: r.get(6)?,
+                        special_label: r.get(7)?,
+                        updated_at: r.get(8)?,
+                    })
+                }) {
+                    for row in rows.flatten() {
                         map.insert(row.identifier.clone(), row);
                     }
                 }
@@ -572,6 +588,32 @@ impl UserDb {
             .unwrap_or_default()
     }
 
+    pub fn resolve_merged_target_id(&self, series_id: &str) -> String {
+        let conn = self.conn.lock().unwrap();
+        let mut current = series_id.to_string();
+        let mut visited = HashSet::new();
+        visited.insert(current.clone());
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT target_series_id FROM user_series_merges WHERE source_series_id = ?",
+        ) else {
+            return current;
+        };
+        loop {
+            let next: Option<String> = stmt
+                .query_row([&current], |r| r.get(0))
+                .optional()
+                .ok()
+                .flatten();
+            match next {
+                Some(target) if !target.is_empty() && visited.insert(target.clone()) => {
+                    current = target;
+                }
+                _ => break,
+            }
+        }
+        current
+    }
+
     pub fn save_user_series_merge(&self, target_series_id: &str, source_series_ids: &[String]) {
         let valid: Vec<&String> = source_series_ids
             .iter()
@@ -601,5 +643,111 @@ impl UserDb {
             }
             let _ = tx.commit();
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn open_temp_user_db(prefix: &str) -> (std::path::PathBuf, UserDb) {
+        let base_dir = std::env::temp_dir().join(format!(
+            "{prefix}_{}_{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let paths = AppPaths::from_data_dir(base_dir.clone());
+        let db = UserDb::open(&paths).unwrap();
+        (base_dir, db)
+    }
+
+    #[test]
+    fn resolve_merged_target_id_handles_unmerged_single_chain_and_cycle() {
+        let (base_dir, db) = open_temp_user_db("ar_userdb_merge");
+
+        assert_eq!(db.resolve_merged_target_id("solo"), "solo");
+
+        db.save_user_series_merge("b", &["a".to_string()]);
+        assert_eq!(db.resolve_merged_target_id("a"), "b");
+        assert_eq!(db.resolve_merged_target_id("b"), "b");
+
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO user_series_merges (source_series_id, target_series_id, created_at) VALUES ('b', 'c', 0)",
+                [],
+            )
+            .unwrap();
+        }
+        assert_eq!(db.resolve_merged_target_id("a"), "c");
+
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute(
+                "INSERT OR REPLACE INTO user_series_merges (source_series_id, target_series_id, created_at) VALUES ('c', 'a', 0)",
+                [],
+            )
+            .unwrap();
+        }
+        assert_eq!(db.resolve_merged_target_id("a"), "c");
+
+        drop(db);
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn get_progress_map_for_identifiers_chunks_over_500_items() {
+        let (base_dir, db) = open_temp_user_db("ar_userdb_progress_chunk");
+
+        let idents: Vec<String> = (0..600).map(|i| format!("issue-{i}")).collect();
+        for (idx, page) in [(0, 1), (499, 2), (500, 3), (599, 4)] {
+            db.save_reading_progress(&idents[idx], page, 100, None);
+        }
+        db.save_reading_progress("unrequested-issue", 42, 100, None);
+
+        let map = db.get_progress_map_for_identifiers(&idents);
+        assert_eq!(map.len(), 4);
+        assert_eq!(map.get("issue-0"), Some(&(1, 100)));
+        assert_eq!(map.get("issue-499"), Some(&(2, 100)));
+        assert_eq!(map.get("issue-500"), Some(&(3, 100)));
+        assert_eq!(map.get("issue-599"), Some(&(4, 100)));
+        assert!(!map.contains_key("unrequested-issue"));
+
+        drop(db);
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn get_user_issue_overrides_map_chunks_over_500_items() {
+        let (base_dir, db) = open_temp_user_db("ar_userdb_overrides_chunk");
+
+        let idents: Vec<String> = (0..600).map(|i| format!("issue-{i}")).collect();
+        for (idx, year) in [(0, 1980), (499, 1981), (500, 1982), (599, 1983)] {
+            db.save_user_issue_override(
+                &idents[idx],
+                &IssueOverridePatch {
+                    pub_year: Some(Some(year)),
+                    ..Default::default()
+                },
+            );
+        }
+        db.save_user_issue_override(
+            "unrequested-issue",
+            &IssueOverridePatch {
+                pub_year: Some(Some(1999)),
+                ..Default::default()
+            },
+        );
+
+        let map = db.get_user_issue_overrides_map(&idents);
+        assert_eq!(map.len(), 4);
+        assert_eq!(map.get("issue-0").and_then(|r| r.pub_year), Some(1980));
+        assert_eq!(map.get("issue-499").and_then(|r| r.pub_year), Some(1981));
+        assert_eq!(map.get("issue-500").and_then(|r| r.pub_year), Some(1982));
+        assert_eq!(map.get("issue-599").and_then(|r| r.pub_year), Some(1983));
+        assert!(!map.contains_key("unrequested-issue"));
+
+        drop(db);
+        let _ = std::fs::remove_dir_all(&base_dir);
     }
 }

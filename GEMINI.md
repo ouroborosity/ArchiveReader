@@ -1,0 +1,52 @@
+ArchiveReader — Project Context & Guardrails
+
+
+Architecture Overview
+
+ArchiveReader is a cross-platform (portable Windows x64 + Android arm64) Internet Archive magazine rack and reader built with Tauri v2, an embedded Rust / Axum local API server, SQLite (rusqlite), and a React 19 + TypeScript + Vite + Tailwind CSS v4 frontend.
+
+Workspace Layout
+
+• crates/core/ (archive-core): Shared domain types (types.rs), portable path resolution (paths.rs), ISO/MARC language normalization (language.rs), and retry/semaphore primitives (rate_limit.rs).
+• crates/builder/ (archive-builder): CLI catalog scraper (scrape.rs), metadata/date/volume parser (parser.rs), magazine_packs sub-book unpacker (unpack.rs), SQLite catalog builder (catalog_db.rs), and .db.gz + manifest exporter (export.rs).
+• src-tauri/ (archive-reader): Tauri v2 desktop/mobile entrypoints (lib.rs), embedded Axum HTTP router (api.rs), read-only catalog.db reader (catalog_reader.rs), atomic catalog snapshot updater (catalog_updater.rs), read-write user.db store (user_db.rs), chronological/sequential shelf builder (timeline.rs), and disk/IIIF/Wikipedia services (services/).
+• client/: React 19 SPA compiled to client/dist/ and embedded into the Rust binary via rust-embed.
+• scripts/bump-version.mjs: Synchronizes SemVer across Cargo.toml, Cargo.lock, src-tauri/tauri.conf.json, package.json, package-lock.json, client/package.json, and client/package-lock.json.
+
+Core Architectural Invariants
+
+
+1. Cross-Platform Parity (Windows Portable & Android)
+
+• Loopback WebView Architecture: Both desktop (#[cfg(not(mobile))]) and Android (#[cfg(mobile)]) serve the frontend from an embedded Axum server bound to 127.0.0.1 via rust-embed.
+	• Never register or enable Service Worker caching on loopback origins (127.0.0.1, localhost, [::1]).
+	• Keep external links (target="_blank") compatible with Android WebView navigation.
+• 100% Portable Desktop Storage: Desktop builds must keep all runtime data (catalog.db, user.db, cache/, webview/) inside <exe_dir>/data (or <workspace_root>/data during cargo run). Never hardcode OS user profile or %APPDATA% paths on desktop; Android uses app.path().app_data_dir()/data.
+• Ephemeral Generated Artifacts: Never commit or depend on src-tauri/gen/schemas/ or src-tauri/gen/android/ existing in Git. Tauri regenerates them automatically per platform.
+
+2. Dual-Database Separation & Data Integrity
+
+• catalog.db is strictly read-only at runtime: Never write user preferences, reading progress, or overrides into catalog.db. All user state belongs in user.db (reading_progress, user_series_prefs, user_issue_overrides, user_series_merges, app_settings) so CatalogUpdater can atomically swap catalog.db on update.
+• Bounded SQLite Queries: Never fetch an entire table into Rust memory to filter by ID in application code. Always use parameterized WHERE col IN (?, ...) queries chunked to <= 500 parameters per batch.
+• Canonical Series Resolution: Any endpoint or query resolving a series_id from URLs, reading history, or user data must follow user_series_merges to its canonical target ID before fetching or displaying series metadata.
+• Destructive Write Ordering: Never delete or overwrite parent records (such as unpacked packs in unpack.rs or active databases in catalog_updater.rs) unless the replacement INSERT/UPSERT or SHA-256 checksum verification has explicitly returned Ok(...).
+
+3. Concurrency, Caching & Frontend Performance
+
+• Backend Semaphore & Request Coalescing: Keep IIIF manifest/page/cover fetches coalesced through InFlightMap and bounded by AsyncSemaphore. Keep frontend image prefetching debounced (>= 300ms) so rapid keyboard or slider scrubbing does not saturate backend HTTP permits.
+• Composite Pack Identifiers: Sub-books unpacked from multi-issue archives use <root_identifier>/<sub_prefix> identifiers. Always URL-encode / (%2F) in API path segments and preserve safe_id sanitization for disk cache filenames.
+
+4. CI/CD Workflows (.github/workflows/)
+
+• Default top-level permissions to contents: read and scope contents: write strictly to release-publishing jobs.
+• Include concurrency groups on all workflows (cancel-in-progress: true for CI and release tags; false for stateful catalog syncs).
+• Match build outputs deterministically (e.g., */release/*-unsigned.apk rather than unordered find | head -n 1).
+• Always verify full URLs in workflow scripts (Maven Central mirrors, GitHub Release asset URLs) so domains and paths are never truncated.
+
+Pre-Commit Audit & Verification Protocol
+
+Before concluding any task, modifying workflows/configs, or marking a feature complete, run a brief self-audit against the invariants above—do not stop at "it compiles":
+1. Run Rust tests: cargo test --workspace
+2. Run frontend typecheck: npm --prefix client run typecheck
+3. Verify version sync (if any manifest or version file changed): node scripts/bump-version.mjs --check
+4. Report: Summarize modified files, verification results, and any cross-platform or SQLite edge cases checked.
