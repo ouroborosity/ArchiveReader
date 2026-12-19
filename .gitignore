@@ -3,5 +3,14 @@ dist/
 data/
 /target
 /src-tauri/gen/android
+*.tsbuildinfo
+*.keystore
+*.jks
+*.apk
+release-stage/
+ArchiveReader-*.zip
+.env
+.env.local
 .DS_Store
+Thumbs.db
 *.log
