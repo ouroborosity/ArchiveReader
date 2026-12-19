@@ -1,14 +1,39 @@
-import { useEffect, useState } from 'react';
-import { CheckCircle2, Clock, ExternalLink, HardDrive, Info, Loader2, Settings, Trash2, X } from 'lucide-react';
-import { api, type CacheStats } from '../api';
+import { useEffect, useRef, useState } from 'react';
+import {
+  CheckCircle2,
+  Clock,
+  Database,
+  Download,
+  ExternalLink,
+  HardDrive,
+  Info,
+  Loader2,
+  RefreshCw,
+  Settings,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  api,
+  type AppUpdateInfo,
+  type CacheStats,
+  type CatalogStatus,
+  type RemoteCatalogManifest,
+} from '../api';
+
+export type SettingsTab = 'catalog' | 'cache' | 'history' | 'about';
 
 interface SettingsModalProps {
   open: boolean;
   onClose: () => void;
   onHistoryCleared?: () => void;
+  initialTab?: SettingsTab;
+  catalogStatus?: CatalogStatus | null;
+  onStatusChange?: (status: CatalogStatus) => void;
+  onCatalogUpdated?: () => void;
+  appUpdate?: AppUpdateInfo | null;
+  onAppUpdateChange?: (info: AppUpdateInfo) => void;
 }
-
-type SettingsTab = 'cache' | 'history' | 'about';
 
 const PRESET_LIMITS_MB = [
   { value: 0, label: '0 MB' },
@@ -27,8 +52,19 @@ function formatBytes(bytes: number): string {
   return `${(mb / 1024).toFixed(2)} GB`;
 }
 
-export function SettingsModal({ open, onClose, onHistoryCleared }: SettingsModalProps) {
-  const [activeTab, setActiveTab] = useState<SettingsTab>('cache');
+export function SettingsModal({
+  open,
+  onClose,
+  onHistoryCleared,
+  initialTab = 'cache',
+  catalogStatus,
+  onStatusChange,
+  onCatalogUpdated,
+  appUpdate,
+  onAppUpdateChange,
+}: SettingsModalProps) {
+  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
+  const prevOpenRef = useRef(false);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [clearing, setClearing] = useState<string | null>(null);
@@ -39,8 +75,38 @@ export function SettingsModal({ open, onClose, onHistoryCleared }: SettingsModal
   const [readingHistoryCount, setReadingHistoryCount] = useState(0);
   const [confirmWipeHistory, setConfirmWipeHistory] = useState(false);
   const [wipingHistory, setWipingHistory] = useState(false);
+  const [manifestUrl, setManifestUrl] = useState(catalogStatus?.manifestUrl ?? '');
+  const [checkingCatalog, setCheckingCatalog] = useState(false);
+  const [updatingCatalog, setUpdatingCatalog] = useState(false);
+  const [remoteInfo, setRemoteInfo] = useState<{
+    remote: RemoteCatalogManifest;
+    updateAvailable: boolean;
+  } | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [checkingAppUpdate, setCheckingAppUpdate] = useState(false);
+  const [installingAppUpdate, setInstallingAppUpdate] = useState(false);
+  const [restartingApp, setRestartingApp] = useState(false);
+  const [appUpdateMessage, setAppUpdateMessage] = useState<string | null>(null);
+  const [appUpdateError, setAppUpdateError] = useState<string | null>(null);
+  const [localAppUpdate, setLocalAppUpdate] = useState<AppUpdateInfo | null>(appUpdate ?? null);
+
+  useEffect(() => {
+    setLocalAppUpdate(appUpdate ?? null);
+  }, [appUpdate]);
+
+  useEffect(() => {
+    if (open && !prevOpenRef.current) {
+      setActiveTab(initialTab);
+    }
+    prevOpenRef.current = open;
+  }, [open, initialTab]);
+
+  useEffect(() => {
+    if (catalogStatus?.manifestUrl) {
+      setManifestUrl(catalogStatus.manifestUrl);
+    }
+  }, [catalogStatus?.manifestUrl]);
 
   useEffect(() => {
     if (!open) return;
@@ -82,6 +148,76 @@ export function SettingsModal({ open, onClose, onHistoryCleared }: SettingsModal
   }, [open, onClose]);
 
   if (!open) return null;
+
+  const handleCheckAppUpdate = async () => {
+    setCheckingAppUpdate(true);
+    setAppUpdateError(null);
+    setAppUpdateMessage(null);
+    try {
+      const res = await api.checkAppUpdate(true);
+      setLocalAppUpdate(res);
+      onAppUpdateChange?.(res);
+      if (!res.updateAvailable) {
+        setAppUpdateMessage(`You're running the latest version (v${res.currentVersion}).`);
+      }
+    } catch (err) {
+      setAppUpdateError(err instanceof Error ? err.message : 'Unable to check for app updates');
+    } finally {
+      setCheckingAppUpdate(false);
+    }
+  };
+
+  const handleInstallAppUpdate = async () => {
+    setInstallingAppUpdate(true);
+    setAppUpdateError(null);
+    setAppUpdateMessage(null);
+    try {
+      await api.installAppUpdate();
+      setRestartingApp(true);
+      setAppUpdateMessage('Update downloaded. Restarting ArchiveReader...');
+    } catch (err) {
+      setAppUpdateError(err instanceof Error ? err.message : 'Failed to install update');
+      setInstallingAppUpdate(false);
+    }
+  };
+
+  const handleCheckCatalog = async () => {
+    setCheckingCatalog(true);
+    setError(null);
+    setMessage(null);
+    try {
+      await api.saveCatalogSettings(manifestUrl);
+      const res = await api.checkCatalogUpdate(manifestUrl);
+      setRemoteInfo({ remote: res.remote, updateAvailable: res.updateAvailable });
+      if (!res.updateAvailable) {
+        setMessage('Your catalog is already up to date.');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to check catalog manifest');
+    } finally {
+      setCheckingCatalog(false);
+    }
+  };
+
+  const handleApplyCatalogUpdate = async () => {
+    setUpdatingCatalog(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const res = await api.applyCatalogUpdate(manifestUrl);
+      const next = await api.getCatalogStatus();
+      onStatusChange?.(next);
+      onCatalogUpdated?.();
+      setRemoteInfo(null);
+      setMessage(
+        `Updated catalog to ${res.version.slice(0, 10)} (${res.issueCount.toLocaleString()} issues across ${res.seriesCount.toLocaleString()} magazines).`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Catalog update failed');
+    } finally {
+      setUpdatingCatalog(false);
+    }
+  };
 
   const handleSave = async () => {
     setSaving(true);
@@ -246,7 +382,23 @@ export function SettingsModal({ open, onClose, onHistoryCleared }: SettingsModal
         </div>
 
         {/* Category Tabs */}
-        <div className="mt-5 flex items-center gap-1.5 border-b border-zinc-800 pb-3">
+        <div className="mt-5 flex flex-wrap items-center gap-1.5 border-b border-zinc-800 pb-3">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('catalog');
+              setMessage(null);
+              setError(null);
+            }}
+            className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+              activeTab === 'catalog'
+                ? 'bg-zinc-800 text-amber-300'
+                : 'text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-200'
+            }`}
+          >
+            <Database className="h-3.5 w-3.5" />
+            Catalog
+          </button>
           <button
             type="button"
             onClick={() => {
@@ -297,6 +449,118 @@ export function SettingsModal({ open, onClose, onHistoryCleared }: SettingsModal
             About &amp; Legal
           </button>
         </div>
+
+        {activeTab === 'catalog' && (
+          <div className="mt-4 space-y-4">
+            <div className="rounded-xl border border-zinc-800/80 bg-zinc-900/60 p-4 space-y-2.5 text-sm">
+              <div className="flex justify-between gap-3">
+                <span className="text-zinc-400">Installed Catalog</span>
+                <span className="font-mono-code text-right text-zinc-100">
+                  {(catalogStatus?.issueCount ?? 0).toLocaleString()} issues •{' '}
+                  {(catalogStatus?.seriesCount ?? 0).toLocaleString()} magazines
+                </span>
+              </div>
+              <div className="flex justify-between gap-3">
+                <span className="text-zinc-400">Database Size</span>
+                <span className="font-mono-code text-zinc-300">
+                  {catalogStatus?.dbSizeBytes
+                    ? `${(catalogStatus.dbSizeBytes / (1024 * 1024)).toFixed(1)} MB`
+                    : 'Not installed'}
+                </span>
+              </div>
+              <div className="flex justify-between gap-3">
+                <span className="text-zinc-400">Snapshot Version</span>
+                <span className="font-mono-code text-zinc-300">
+                  {catalogStatus?.version
+                    ? catalogStatus.version.slice(0, 10)
+                    : catalogStatus?.lastFullSyncDate ?? 'Local'}
+                </span>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium text-zinc-400">
+                Catalog Manifest URL (or local path)
+              </label>
+              <input
+                type="text"
+                value={manifestUrl}
+                onChange={(e) => setManifestUrl(e.target.value)}
+                placeholder="https://github.com/ouroborosity/ArchiveReader/releases/download/catalog-latest/catalog-manifest.json"
+                className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 font-mono-code text-xs text-zinc-100 outline-none focus:border-amber-500"
+              />
+              <p className="text-xs text-zinc-500">
+                Read-only catalog snapshot; reading progress &amp; bookmarks stay in{' '}
+                <code className="font-mono-code text-zinc-400">user.db</code>. Catalog snapshots
+                also auto-update silently on launch.
+              </p>
+            </div>
+
+            {remoteInfo && remoteInfo.updateAvailable && (
+              <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5 text-xs text-amber-200 space-y-1">
+                <div className="font-semibold text-amber-300">
+                  New catalog snapshot available ({remoteInfo.remote.version.slice(0, 10)})
+                </div>
+                <div>
+                  {remoteInfo.remote.issueCount.toLocaleString()} issues •{' '}
+                  {remoteInfo.remote.seriesCount.toLocaleString()} magazines •{' '}
+                  {(remoteInfo.remote.compressedBytes / (1024 * 1024)).toFixed(1)} MB download
+                </div>
+              </div>
+            )}
+
+            {message && (
+              <div className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+                <span>{message}</span>
+              </div>
+            )}
+
+            {error && (
+              <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+                {error}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded-lg border border-zinc-800 bg-zinc-900 px-4 py-2 text-xs font-medium text-zinc-300 hover:bg-zinc-800"
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleCheckCatalog()}
+                disabled={checkingCatalog || updatingCatalog}
+                className="flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-3.5 py-2 text-xs font-medium text-zinc-200 hover:border-amber-500/40 hover:text-amber-300 disabled:opacity-50"
+              >
+                {checkingCatalog ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="h-3.5 w-3.5" />
+                )}
+                Check for Update
+              </button>
+              {remoteInfo?.updateAvailable && (
+                <button
+                  type="button"
+                  onClick={() => void handleApplyCatalogUpdate()}
+                  disabled={updatingCatalog}
+                  className="flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-amber-400 disabled:opacity-50"
+                >
+                  {updatingCatalog ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Download className="h-3.5 w-3.5" />
+                  )}
+                  {updatingCatalog ? 'Updating Catalog...' : 'Download & Update'}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
         {activeTab === 'cache' && (
           <div className="mt-4 space-y-4">
@@ -489,6 +753,96 @@ export function SettingsModal({ open, onClose, onHistoryCleared }: SettingsModal
               <span className="rounded-md bg-amber-500/15 px-2 py-0.5 font-mono-code font-medium text-amber-300 ring-1 ring-amber-500/30">
                 {appVersion ? `v${appVersion}` : 'Local build'}
               </span>
+            </div>
+
+            <div className="rounded-xl border border-zinc-800/80 bg-zinc-900/60 p-4 space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-sm font-medium text-zinc-100">App Updates</div>
+                  <div className="text-xs text-zinc-400">
+                    {localAppUpdate?.updateAvailable
+                      ? `Version v${localAppUpdate.latestVersion} is available (installed: v${localAppUpdate.currentVersion}).`
+                      : localAppUpdate
+                        ? `Up to date on v${localAppUpdate.currentVersion}.`
+                        : 'Check GitHub Releases for a newer version.'}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleCheckAppUpdate()}
+                  disabled={checkingAppUpdate || installingAppUpdate || restartingApp}
+                  className="flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800/80 px-2.5 py-1.5 text-xs font-medium text-zinc-200 hover:border-amber-500/40 hover:text-amber-300 disabled:opacity-50"
+                >
+                  {checkingAppUpdate ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="h-3.5 w-3.5" />
+                  )}
+                  Check Now
+                </button>
+              </div>
+
+              {localAppUpdate?.updateAvailable && (
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  {localAppUpdate.canSelfUpdate ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void handleInstallAppUpdate()}
+                        disabled={installingAppUpdate || restartingApp}
+                        className="flex items-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 hover:bg-amber-400 disabled:opacity-50"
+                      >
+                        {installingAppUpdate || restartingApp ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Download className="h-3.5 w-3.5" />
+                        )}
+                        {restartingApp
+                          ? 'Restarting...'
+                          : installingAppUpdate
+                            ? 'Downloading Update...'
+                            : 'Install Update & Restart'}
+                      </button>
+                      <a
+                        href={localAppUpdate.downloadUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800/80 px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-700"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        Download ZIP
+                      </a>
+                    </>
+                  ) : (
+                    <a
+                      href={localAppUpdate.downloadUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 hover:bg-amber-400"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Download Update (v{localAppUpdate.latestVersion})
+                    </a>
+                  )}
+                </div>
+              )}
+
+              {appUpdateMessage && (
+                <div className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
+                  {restartingApp ? (
+                    <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="h-4 w-4 shrink-0" />
+                  )}
+                  <span>{appUpdateMessage}</span>
+                </div>
+              )}
+
+              {appUpdateError && (
+                <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+                  {appUpdateError}
+                </div>
+              )}
             </div>
 
             <div className="rounded-xl border border-zinc-800/80 bg-zinc-900/60 p-4 space-y-2">

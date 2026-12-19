@@ -1,6 +1,7 @@
 use crate::catalog_reader::{CatalogReader, SeriesSearchFilters};
 use crate::catalog_updater::CatalogUpdater;
 use crate::featured::FEATURED_MAGAZINES;
+use crate::services::app_update::{AppUpdateService, InstallError};
 use crate::services::cache::{CacheManager, ClearTarget};
 use crate::services::iiif::IiifService;
 use crate::services::wikipedia::{
@@ -35,6 +36,7 @@ pub struct AppState {
     pub user_db: Arc<UserDb>,
     pub catalog: Arc<CatalogReader>,
     pub updater: Arc<CatalogUpdater>,
+    pub app_update: Arc<AppUpdateService>,
     pub cache: Arc<CacheManager>,
     pub iiif: Arc<IiifService>,
     pub http_client: Client,
@@ -46,6 +48,7 @@ impl AppState {
         let user_db = Arc::new(UserDb::open(&paths).map_err(|e| e.to_string())?);
         let catalog = Arc::new(CatalogReader::new(paths.clone()));
         let updater = Arc::new(CatalogUpdater::new());
+        let app_update = Arc::new(AppUpdateService::new());
         let cache = Arc::new(CacheManager::new());
         let iiif = Arc::new(IiifService::new());
         let http_client = Client::builder()
@@ -69,6 +72,7 @@ impl AppState {
             user_db,
             catalog,
             updater,
+            app_update,
             cache,
             iiif,
             http_client,
@@ -97,6 +101,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/issues/{identifier}", patch(issue_patch))
         .route("/api/settings", get(settings_get).put(settings_put))
         .route("/api/settings/cache/clear", post(settings_cache_clear))
+        .route("/api/app/update", get(app_update_get))
+        .route("/api/app/update/check", post(app_update_check))
+        .route("/api/app/update/install", post(app_update_install))
         .route("/api/catalog/status", get(catalog_status))
         .route("/api/catalog/settings", put(catalog_settings_put))
         .route("/api/catalog/check", post(catalog_check))
@@ -563,6 +570,59 @@ async fn catalog_settings_put(
 #[serde(rename_all = "camelCase")]
 struct CatalogManifestOverrideBody {
     manifest_url: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+struct AppUpdateCheckBody {
+    force: Option<bool>,
+}
+
+async fn app_update_get(State(state): State<AppState>) -> (StatusCode, Json<Value>) {
+    match state
+        .app_update
+        .check_for_update(&state.http_client, &state.user_db, false)
+        .await
+    {
+        Ok(res) => (StatusCode::OK, Json(serde_json::to_value(res).unwrap())),
+        Err(err) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": err }))),
+    }
+}
+
+async fn app_update_check(
+    State(state): State<AppState>,
+    body: Option<Json<AppUpdateCheckBody>>,
+) -> (StatusCode, Json<Value>) {
+    let force = body.and_then(|b| b.0.force).unwrap_or(false);
+    match state
+        .app_update
+        .check_for_update(&state.http_client, &state.user_db, force)
+        .await
+    {
+        Ok(res) => (StatusCode::OK, Json(serde_json::to_value(res).unwrap())),
+        Err(err) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": err }))),
+    }
+}
+
+async fn app_update_install(State(state): State<AppState>) -> (StatusCode, Json<Value>) {
+    match state
+        .app_update
+        .install_windows_update(&state.http_client, &state.user_db)
+        .await
+    {
+        Ok(res) => {
+            tokio::spawn(async {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                std::process::exit(0);
+            });
+            (StatusCode::OK, Json(res))
+        }
+        Err(InstallError::BadRequest(err)) => {
+            (StatusCode::BAD_REQUEST, Json(json!({ "error": err })))
+        }
+        Err(InstallError::Failed(err)) => {
+            (StatusCode::BAD_GATEWAY, Json(json!({ "error": err })))
+        }
+    }
 }
 
 async fn catalog_check(

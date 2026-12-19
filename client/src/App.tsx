@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, type CatalogStatus } from './api';
-import { CatalogUpdateModal } from './components/CatalogUpdateModal';
+import { api, type AppUpdateInfo, type CatalogStatus } from './api';
 import { HomePage } from './components/HomePage';
 import { ReaderPage } from './components/ReaderPage';
 import { SeriesPage } from './components/SeriesPage';
-import { SettingsModal } from './components/SettingsModal';
+import { SettingsModal, type SettingsTab } from './components/SettingsModal';
 import { TopBar } from './components/TopBar';
 
 type BeforeInstallPromptEvent = Event & {
@@ -41,10 +40,10 @@ function parseLocation(): Route {
 export function App() {
   const [route, setRoute] = useState<Route>(parseLocation);
   const [searchQuery, setSearchQuery] = useState('');
-  const [catalogOpen, setCatalogOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>('cache');
   const [catalogStatus, setCatalogStatus] = useState<CatalogStatus | null>(null);
-  const [catalogUpdating, setCatalogUpdating] = useState(false);
+  const [appUpdate, setAppUpdate] = useState<AppUpdateInfo | null>(null);
   const [refreshTrigger, setRefreshTrigger] = useState(0);
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const autoUpdateRanRef = useRef(false);
@@ -56,21 +55,20 @@ export function App() {
     const conn = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
     if (conn?.saveData) return;
 
-    void (async () => {
-      try {
+    void Promise.allSettled([
+      (async () => {
         const check = await api.checkCatalogUpdate();
         if (!check.updateAvailable) return;
-        setCatalogUpdating(true);
         await api.applyCatalogUpdate();
         const fresh = await api.getCatalogStatus();
         setCatalogStatus(fresh);
         setRefreshTrigger((n) => n + 1);
-      } catch {
-        // Silent background check: ignore offline or transient errors
-      } finally {
-        setCatalogUpdating(false);
-      }
-    })();
+      })(),
+      (async () => {
+        const update = await api.checkAppUpdate(false);
+        setAppUpdate(update);
+      })(),
+    ]);
   }, []);
 
   useEffect(() => {
@@ -158,9 +156,15 @@ export function App() {
           setSearchQuery('');
           navigate('/');
         }}
-        onOpenCatalog={() => setCatalogOpen(true)}
-        onOpenSettings={() => setSettingsOpen(true)}
-        catalogUpdating={catalogUpdating}
+        onOpenSettings={() => {
+          setSettingsInitialTab('cache');
+          setSettingsOpen(true);
+        }}
+        appUpdate={appUpdate}
+        onOpenAppUpdate={() => {
+          setSettingsInitialTab('about');
+          setSettingsOpen(true);
+        }}
         onInstallApp={installPrompt ? () => void handleInstallApp() : undefined}
       />
 
@@ -230,18 +234,16 @@ export function App() {
         </div>
       </footer>
 
-      <CatalogUpdateModal
-        open={catalogOpen}
-        onClose={() => setCatalogOpen(false)}
-        status={catalogStatus}
-        onStatusChange={setCatalogStatus}
-        onCatalogUpdated={() => setRefreshTrigger((n) => n + 1)}
-      />
-
       <SettingsModal
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
+        initialTab={settingsInitialTab}
         onHistoryCleared={() => setRefreshTrigger((n) => n + 1)}
+        catalogStatus={catalogStatus}
+        onStatusChange={setCatalogStatus}
+        onCatalogUpdated={() => setRefreshTrigger((n) => n + 1)}
+        appUpdate={appUpdate}
+        onAppUpdateChange={setAppUpdate}
       />
     </div>
   );

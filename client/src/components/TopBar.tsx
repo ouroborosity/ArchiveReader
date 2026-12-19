@@ -1,24 +1,25 @@
 import { useEffect, useRef } from 'react';
-import { BookOpen, Database, Download, Loader2, Search, Settings, X } from 'lucide-react';
+import { BookOpen, Download, Search, Settings, X } from 'lucide-react';
+import type { AppUpdateInfo } from '../api';
 
 interface TopBarProps {
   searchQuery: string;
   onSearchChange: (q: string) => void;
   onNavigateHome: () => void;
-  onOpenCatalog: () => void;
   onOpenSettings: () => void;
-  catalogUpdating?: boolean;
   onInstallApp?: () => void;
+  appUpdate?: AppUpdateInfo | null;
+  onOpenAppUpdate?: () => void;
 }
 
 export function TopBar({
   searchQuery,
   onSearchChange,
   onNavigateHome,
-  onOpenCatalog,
   onOpenSettings,
-  catalogUpdating = false,
   onInstallApp,
+  appUpdate,
+  onOpenAppUpdate,
 }: TopBarProps) {
   const headerRef = useRef<HTMLElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -127,18 +128,17 @@ export function TopBar({
             </button>
           )}
 
-          <button
-            onClick={onOpenCatalog}
-            title={catalogUpdating ? 'Updating catalog in background...' : 'Catalog status & updates'}
-            className="flex min-h-10 items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-900/80 px-3 py-2 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:bg-zinc-800 hover:text-amber-300"
-          >
-            {catalogUpdating ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-400" />
-            ) : (
-              <Database className="h-3.5 w-3.5 text-zinc-400" />
-            )}
-            <span className="hidden sm:inline">{catalogUpdating ? 'Updating...' : 'Catalog'}</span>
-          </button>
+          {appUpdate?.updateAvailable && onOpenAppUpdate && (
+            <button
+              type="button"
+              onClick={onOpenAppUpdate}
+              title={`ArchiveReader v${appUpdate.latestVersion} is available`}
+              className="flex min-h-10 items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-2 font-mono-code text-xs font-medium text-amber-300 transition hover:bg-amber-500/25"
+            >
+              <Download className="h-3 w-3" />
+              <span>v{appUpdate.latestVersion}</span>
+            </button>
+          )}
 
           <button
             onClick={onOpenSettings}

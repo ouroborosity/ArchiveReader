@@ -246,6 +246,19 @@ export interface AppSettingsResponse {
   readingHistoryCount: number;
 }
 
+export interface AppUpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  tagName: string;
+  updateAvailable: boolean;
+  platform: 'windows' | 'android' | 'other' | string;
+  canSelfUpdate: boolean;
+  downloadUrl: string;
+  releaseUrl: string;
+  checkedAt: number;
+  cached?: boolean;
+}
+
 export function coverUrl(identifier: string): string {
   const base = `/api/img/${encodeURIComponent(identifier)}`;
   return identifier.includes('/') ? `${base}?v=2` : base;
@@ -403,6 +416,16 @@ export const api = {
     apiJson<{ version: string; issueCount: number; seriesCount: number }>('/api/catalog/update', {
       method: 'POST',
       body: JSON.stringify({ manifestUrl }),
+    }),
+  getAppUpdate: () => apiJson<AppUpdateInfo>('/api/app/update'),
+  checkAppUpdate: (force = false) =>
+    apiJson<AppUpdateInfo>('/api/app/update/check', {
+      method: 'POST',
+      body: JSON.stringify({ force }),
+    }),
+  installAppUpdate: () =>
+    apiJson<{ restarting: boolean }>('/api/app/update/install', {
+      method: 'POST',
     }),
   getReaderManifest: (identifier: string) =>
     apiJson<{
