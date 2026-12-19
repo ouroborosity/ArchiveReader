@@ -3,4 +3,4 @@ resolver = "2"
 members = ["crates/core", "crates/builder", "src-tauri"]
 
 [workspace.package]
-version = "1.0.3"
+version = "1.0.4"

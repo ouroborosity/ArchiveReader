@@ -58,7 +58,7 @@ dependencies = [
 
 [[package]]
 name = "archive-builder"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "archive-core",
  "chrono",
@@ -78,7 +78,7 @@ dependencies = [
 
 [[package]]
 name = "archive-core"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "regex",
  "reqwest 0.12.28",
@@ -89,7 +89,7 @@ dependencies = [
 
 [[package]]
 name = "archive-reader"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "archive-core",
  "axum",
