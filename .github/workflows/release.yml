@@ -127,7 +127,12 @@ jobs:
           }
 
           settingsEvaluated { settings ->
-              prependMirror(settings.pluginManagement.repositories)
+              def pmRepos = settings.pluginManagement.repositories
+              def pmWasEmpty = pmRepos.isEmpty()
+              prependMirror(pmRepos)
+              if (pmWasEmpty) {
+                  pmRepos.gradlePluginPortal()
+              }
               if (!settings.dependencyResolutionManagement.repositories.isEmpty()) {
                   prependMirror(settings.dependencyResolutionManagement.repositories)
               } else {
