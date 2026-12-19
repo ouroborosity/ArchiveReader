@@ -96,6 +96,9 @@ jobs:
           distribution: temurin
           java-version: 17
 
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
@@ -129,7 +132,17 @@ jobs:
           fi
 
       - name: Build Android APK (aarch64)
-        run: npm run tauri -- android build --apk --target aarch64 --verbose
+        run: |
+          for attempt in 1 2; do
+            if npm run tauri -- android build --apk --target aarch64 --verbose; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 2 ]; then
+              echo "Android Gradle build failed (attempt $attempt); retrying in 30s..."
+              sleep 30
+            fi
+          done
+          exit 1
 
       - name: Align and sign APK
         env:
