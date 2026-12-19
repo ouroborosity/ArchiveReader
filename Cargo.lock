@@ -49,7 +49,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "archive-builder"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "archive-core",
  "chrono",
@@ -69,7 +69,7 @@ dependencies = [
 
 [[package]]
 name = "archive-core"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "regex",
  "reqwest 0.12.28",
@@ -80,7 +80,7 @@ dependencies = [
 
 [[package]]
 name = "archive-reader"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "archive-core",
  "axum",
