@@ -99,6 +99,48 @@ jobs:
       - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Configure Gradle Maven Central mirror
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cat <<'EOF' > "$HOME/.gradle/init.d/maven-mirror.gradle"
+          def mirrorUrl = "https://maven-central.storage-download.googleapis.com/maven2/"
+
+          def rewriteCentral = { repos ->
+              repos.all { ArtifactRepository repo ->
+                  if (repo instanceof MavenArtifactRepository) {
+                      def u = repo.url.toString()
+                      if (u.startsWith("https://repo.maven.apache.org/maven2") || u.startsWith("https://repo1.maven.org/maven2")) {
+                          repo.setUrl(uri(mirrorUrl))
+                      }
+                  }
+              }
+          }
+
+          def prependMirror = { repos ->
+              rewriteCentral(repos)
+              def mirror = repos.maven {
+                  name = "GoogleMavenCentralMirror"
+                  url = uri(mirrorUrl)
+              }
+              repos.remove(mirror)
+              repos.addFirst(mirror)
+          }
+
+          settingsEvaluated { settings ->
+              prependMirror(settings.pluginManagement.repositories)
+              if (!settings.dependencyResolutionManagement.repositories.isEmpty()) {
+                  prependMirror(settings.dependencyResolutionManagement.repositories)
+              } else {
+                  rewriteCentral(settings.dependencyResolutionManagement.repositories)
+              }
+          }
+
+          allprojects {
+              prependMirror(buildscript.repositories)
+              rewriteCentral(repositories)
+          }
+          EOF
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
