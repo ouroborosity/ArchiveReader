@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { CheckCircle2, Clock, HardDrive, Loader2, Settings, Trash2, X } from 'lucide-react';
+import { CheckCircle2, Clock, ExternalLink, HardDrive, Info, Loader2, Settings, Trash2, X } from 'lucide-react';
 import { api, type CacheStats } from '../api';
 
 interface SettingsModalProps {
@@ -8,7 +8,7 @@ interface SettingsModalProps {
   onHistoryCleared?: () => void;
 }
 
-type SettingsTab = 'cache' | 'history';
+type SettingsTab = 'cache' | 'history' | 'about';
 
 const PRESET_LIMITS_MB = [
   { value: 0, label: '0 MB' },
@@ -35,6 +35,7 @@ export function SettingsModal({ open, onClose, onHistoryCleared }: SettingsModal
   const [coversLimitMb, setCoversLimitMb] = useState(250);
   const [pagesLimitMb, setPagesLimitMb] = useState(250);
   const [stats, setStats] = useState<CacheStats | null>(null);
+  const [appVersion, setAppVersion] = useState<string | null>(null);
   const [readingHistoryCount, setReadingHistoryCount] = useState(0);
   const [confirmWipeHistory, setConfirmWipeHistory] = useState(false);
   const [wipingHistory, setWipingHistory] = useState(false);
@@ -55,6 +56,7 @@ export function SettingsModal({ open, onClose, onHistoryCleared }: SettingsModal
         setCoversLimitMb(res.cache.coversLimitMb);
         setPagesLimitMb(res.cache.pagesLimitMb);
         setStats(res.cacheStats);
+        setAppVersion(res.appVersion ?? null);
         setReadingHistoryCount(res.readingHistoryCount ?? 0);
       })
       .catch((err) => {
@@ -106,6 +108,14 @@ export function SettingsModal({ open, onClose, onHistoryCleared }: SettingsModal
     setMessage(null);
     try {
       const res = await api.clearCache(target);
+      if (target !== 'manifests' && typeof window !== 'undefined' && 'caches' in window) {
+        void window.caches
+          .keys()
+          .then((keys) =>
+            Promise.all(keys.filter((k) => k.startsWith('ar-media-')).map((k) => window.caches.delete(k)))
+          )
+          .catch(() => {});
+      }
       setStats(res.cacheStats);
       setMessage(
         res.deletedFiles > 0
@@ -269,6 +279,22 @@ export function SettingsModal({ open, onClose, onHistoryCleared }: SettingsModal
           >
             <Clock className="h-3.5 w-3.5" />
             Reading History
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('about');
+              setMessage(null);
+              setError(null);
+            }}
+            className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+              activeTab === 'about'
+                ? 'bg-zinc-800 text-amber-300'
+                : 'text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-200'
+            }`}
+          >
+            <Info className="h-3.5 w-3.5" />
+            About &amp; Legal
           </button>
         </div>
 
@@ -443,6 +469,111 @@ export function SettingsModal({ open, onClose, onHistoryCleared }: SettingsModal
                 {error}
               </div>
             )}
+
+            <div className="flex justify-end pt-1">
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded-lg border border-zinc-800 bg-zinc-900 px-4 py-2 text-xs font-medium text-zinc-300 hover:bg-zinc-800"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'about' && (
+          <div className="mt-4 space-y-4">
+            <div className="flex items-center justify-between rounded-xl border border-zinc-800/80 bg-zinc-900/60 px-4 py-3 text-xs">
+              <span className="font-medium text-zinc-200">ArchiveReader</span>
+              <span className="rounded-md bg-amber-500/15 px-2 py-0.5 font-mono-code font-medium text-amber-300 ring-1 ring-amber-500/30">
+                {appVersion ? `v${appVersion}` : 'Local build'}
+              </span>
+            </div>
+
+            <div className="rounded-xl border border-zinc-800/80 bg-zinc-900/60 p-4 space-y-2">
+              <div className="text-sm font-medium text-zinc-100">
+                Disclaimer &amp; Non-Affiliation
+              </div>
+              <p className="text-xs leading-relaxed text-zinc-400">
+                ArchiveReader is an independent, unofficial client and is not affiliated with or
+                endorsed by the Internet Archive or any magazine publisher. ArchiveReader hosts no
+                magazine scans or copyrighted media; catalog snapshots contain only bibliographic
+                metadata, and all covers and pages are streamed directly from Internet Archive to
+                your device.
+              </p>
+              <p className="text-xs leading-relaxed text-zinc-400">
+                Copyright status of items on Internet Archive varies by publication and jurisdiction.
+                You are responsible for ensuring your use complies with applicable copyright laws and
+                Internet Archive&apos;s Terms of Use.
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-zinc-800/80 bg-zinc-900/60 p-4 space-y-2.5">
+              <div className="text-sm font-medium text-zinc-100">Content &amp; Attribution</div>
+              <ul className="space-y-1.5 text-xs text-zinc-400">
+                <li>
+                  <a
+                    href="https://archive.org/"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-amber-400/90 hover:text-amber-300 hover:underline"
+                  >
+                    Internet Archive
+                    <ExternalLink className="h-3 w-3" />
+                  </a>{' '}
+                  — Magazine scans &amp; metadata (
+                  <code className="font-mono-code text-zinc-300">magazine_rack</code>)
+                </li>
+                <li>
+                  <a
+                    href="https://archive.org/about/terms.php"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-amber-400/90 hover:text-amber-300 hover:underline"
+                  >
+                    Internet Archive Terms &amp; Copyright Policy
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                </li>
+                <li>
+                  <a
+                    href="https://creativecommons.org/licenses/by-sa/4.0/"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-amber-400/90 hover:text-amber-300 hover:underline"
+                  >
+                    Wikipedia (CC BY-SA 4.0)
+                    <ExternalLink className="h-3 w-3" />
+                  </a>{' '}
+                  — Magazine guide summaries
+                </li>
+                <li>
+                  <a
+                    href="https://creativecommons.org/publicdomain/zero/1.0/"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-amber-400/90 hover:text-amber-300 hover:underline"
+                  >
+                    Wikidata (CC0)
+                    <ExternalLink className="h-3 w-3" />
+                  </a>{' '}
+                  — Structured publication facts
+                </li>
+                <li>
+                  <a
+                    href="https://github.com/ouroborosity/ArchiveReader"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-amber-400/90 hover:text-amber-300 hover:underline"
+                  >
+                    ArchiveReader on GitHub
+                    <ExternalLink className="h-3 w-3" />
+                  </a>{' '}
+                  — Source code (MIT)
+                </li>
+              </ul>
+            </div>
 
             <div className="flex justify-end pt-1">
               <button

@@ -642,6 +642,66 @@ impl CatalogDb {
         Ok(())
     }
 
+    pub fn prune_missing_root_identifiers(
+        &mut self,
+        seen_root_ids: &HashSet<String>,
+    ) -> rusqlite::Result<(usize, usize)> {
+        let stale_issues: Vec<String> = {
+            let mut stmt = self.conn.prepare("SELECT identifier FROM issues")?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            let mut stale = Vec::new();
+            for row in rows {
+                let id = row?;
+                let root = id.split('/').next().unwrap_or(id.as_str());
+                if !seen_root_ids.contains(root) {
+                    stale.push(id);
+                }
+            }
+            stale
+        };
+
+        let stale_packs: Vec<String> = {
+            let mut stmt = self.conn.prepare("SELECT identifier FROM unpacked_packs")?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            let mut stale = Vec::new();
+            for row in rows {
+                let id = row?;
+                if !seen_root_ids.contains(id.as_str()) {
+                    stale.push(id);
+                }
+            }
+            stale
+        };
+
+        let tx = self.conn.transaction()?;
+        let mut deleted_issues = 0usize;
+        if !stale_issues.is_empty() {
+            let mut del_stmt = tx.prepare("DELETE FROM issues WHERE identifier = ?")?;
+            for id in &stale_issues {
+                deleted_issues += del_stmt.execute([id])?;
+            }
+        }
+
+        let mut deleted_packs = 0usize;
+        if !stale_packs.is_empty() {
+            let mut del_stmt = tx.prepare("DELETE FROM unpacked_packs WHERE identifier = ?")?;
+            for id in &stale_packs {
+                deleted_packs += del_stmt.execute([id])?;
+            }
+        }
+
+        if deleted_issues > 0 {
+            tx.execute_batch(
+                "UPDATE series SET cover_identifier = NULL
+                 WHERE cover_identifier IS NOT NULL
+                   AND cover_identifier NOT IN (SELECT identifier FROM issues);",
+            )?;
+        }
+        tx.commit()?;
+
+        Ok((deleted_issues, deleted_packs))
+    }
+
     pub fn get_pack_candidates(
         &self,
         id: Option<&str>,
@@ -708,5 +768,131 @@ impl CatalogDb {
             })
         })?;
         rows.collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_catalog_db(prefix: &str) -> (std::path::PathBuf, CatalogDb) {
+        let base_dir = std::env::temp_dir().join(format!(
+            "{prefix}_{}_{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let paths = AppPaths::from_data_dir(base_dir.clone());
+        let db = CatalogDb::open(paths).unwrap();
+        (base_dir, db)
+    }
+
+    fn seed_issue(
+        db: &CatalogDb,
+        identifier: &str,
+        series_id: &str,
+        series_name: &str,
+        title: &str,
+    ) {
+        db.conn
+            .execute(
+                "INSERT OR IGNORE INTO series (id, name, sort_name, updated_at)
+                 VALUES (?, ?, ?, 0)",
+                params![series_id, series_name, to_sort_name(series_name)],
+            )
+            .unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO issues (identifier, series_id, title, created_at)
+                 VALUES (?, ?, ?, 0)",
+                params![identifier, series_id, title],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn prunes_removed_top_level_and_composite_issues_and_stale_packs() {
+        let (base_dir, mut db) = temp_catalog_db("ar_catalog_prune");
+
+        seed_issue(&db, "keep-top", "mag-a", "Mag A", "Mag A #1");
+        seed_issue(&db, "removed-top", "mag-a", "Mag A", "Mag A #2");
+        seed_issue(&db, "keep-pack/sub_1", "mag-b", "Mag B", "Mag B #1");
+        seed_issue(&db, "removed-pack/sub_1", "mag-c", "Mag C", "Mag C #1");
+
+        db.mark_pack_checked("keep-pack", 1).unwrap();
+        db.mark_pack_checked("removed-pack", 1).unwrap();
+
+        db.conn
+            .execute(
+                "UPDATE series SET cover_identifier = 'removed-top' WHERE id = 'mag-a'",
+                [],
+            )
+            .unwrap();
+        db.conn
+            .execute(
+                "UPDATE series SET cover_identifier = 'removed-pack/sub_1' WHERE id = 'mag-c'",
+                [],
+            )
+            .unwrap();
+
+        let seen: HashSet<String> = HashSet::from(["keep-top".to_string(), "keep-pack".to_string()]);
+        let (del_issues, del_packs) = db.prune_missing_root_identifiers(&seen).unwrap();
+        assert_eq!(del_issues, 2);
+        assert_eq!(del_packs, 1);
+
+        let cover_a: Option<String> = db
+            .conn
+            .query_row(
+                "SELECT cover_identifier FROM series WHERE id = 'mag-a'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(cover_a, None);
+
+        let remaining_issues: Vec<String> = {
+            let mut stmt = db
+                .conn
+                .prepare("SELECT identifier FROM issues ORDER BY identifier")
+                .unwrap();
+            stmt.query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+        };
+        assert_eq!(remaining_issues, vec!["keep-pack/sub_1", "keep-top"]);
+
+        let remaining_packs: Vec<String> = {
+            let mut stmt = db
+                .conn
+                .prepare("SELECT identifier FROM unpacked_packs ORDER BY identifier")
+                .unwrap();
+            stmt.query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+        };
+        assert_eq!(remaining_packs, vec!["keep-pack"]);
+
+        db.reorganize_catalog().unwrap();
+        let new_cover_a: Option<String> = db
+            .conn
+            .query_row(
+                "SELECT cover_identifier FROM series WHERE id = 'mag-a'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(new_cover_a.as_deref(), Some("keep-top"));
+
+        let mag_c_count: i64 = db
+            .conn
+            .query_row("SELECT COUNT(*) FROM series WHERE id = 'mag-c'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(mag_c_count, 0);
+
+        drop(db);
+        let _ = fs::remove_dir_all(&base_dir);
     }
 }

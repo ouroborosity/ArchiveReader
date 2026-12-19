@@ -11,6 +11,8 @@
     "typecheck": "npm --prefix client run typecheck && cargo check --workspace",
     "start": "npm --prefix client run build && cargo run --release -p archive-reader",
     "tauri": "tauri",
+    "bump": "node scripts/bump-version.mjs",
+    "version:check": "node scripts/bump-version.mjs --check",
     "builder:status": "cargo run --release -p archive-builder -- status",
     "builder:sync": "cargo run --release -p archive-builder -- sync",
     "builder:backfill": "cargo run --release -p archive-builder -- backfill",

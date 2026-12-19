@@ -13,7 +13,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
-const USER_AGENT: &str = "ArchiveReader-Builder/1.0 (https://github.com/ArchiveReader)";
+const USER_AGENT: &str = concat!("ArchiveReaderBuilder/", env!("CARGO_PKG_VERSION"), " (https://github.com/ouroborosity/ArchiveReader; catalog builder)");
 
 static JP2_ZIP_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)_jp2\.zip$").unwrap());
 static YEAR_RE: LazyLock<Regex> =

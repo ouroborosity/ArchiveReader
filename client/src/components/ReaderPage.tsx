@@ -16,7 +16,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { api, coverUrl, type Issue, type ReaderManifest } from '../api';
+import { ApiError, api, archiveDetailsUrl, coverUrl, type Issue, type ReaderManifest } from '../api';
 
 interface ReaderPageProps {
   identifier: string;
@@ -32,6 +32,7 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
   const [loading, setLoading] = useState(true);
   const [coverFailed, setCoverFailed] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [accessRestricted, setAccessRestricted] = useState(false);
 
   const [currentPage, setCurrentPage] = useState(0);
   const [bookmarks, setBookmarks] = useState<number[]>([]);
@@ -50,9 +51,12 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
   const [displayedSpread, setDisplayedSpread] = useState<{ pages: number[]; width: number } | null>(null);
   const [spreadLoading, setSpreadLoading] = useState(false);
   const [retryKey, setRetryKey] = useState(0);
+  const [scrubPage, setScrubPage] = useState<number | null>(null);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const stageContentRef = useRef<HTMLDivElement | null>(null);
+  const isScrubbingRef = useRef(false);
   const touchStateRef = useRef<{
     mode: 'none' | 'pan' | 'swipe' | 'pinch';
     startX: number;
@@ -61,10 +65,13 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
     lastY: number;
     startPanX: number;
     startPanY: number;
+    livePanX: number;
+    livePanY: number;
     startTime: number;
     moved: boolean;
     pinchStartDist: number;
     pinchStartZoom: number;
+    liveZoom: number;
   }>({
     mode: 'none',
     startX: 0,
@@ -73,10 +80,13 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
     lastY: 0,
     startPanX: 0,
     startPanY: 0,
+    livePanX: 0,
+    livePanY: 0,
     startTime: 0,
     moved: false,
     pinchStartDist: 0,
     pinchStartZoom: 1,
+    liveZoom: 1,
   });
   const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
   const singleTapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -109,6 +119,7 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
     let cancelled = false;
     setLoading(true);
     setError(null);
+    setAccessRestricted(false);
 
     api
       .getReaderManifest(identifier)
@@ -123,6 +134,14 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
       })
       .catch((err) => {
         if (cancelled) return;
+        if (err instanceof ApiError) {
+          if (err.data.accessRestricted === true) {
+            setAccessRestricted(true);
+          }
+          if (err.data.issue && typeof err.data.issue === 'object') {
+            setIssue(err.data.issue as Issue);
+          }
+        }
         setError(err instanceof Error ? err.message : 'Unable to load magazine pages');
       })
       .finally(() => {
@@ -174,7 +193,8 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
     return [];
   }, [manifest, viewMode, coverOffset, currentPage]);
 
-  const requestedWidth = isCompactViewport
+  const baseWidth = isCompactViewport ? 900 : 1200;
+  const targetWidth = isCompactViewport
     ? zoom > 1.3
       ? 1600
       : 900
@@ -182,10 +202,45 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
     ? 2000
     : 1200;
 
+  const [requestedWidth, setRequestedWidth] = useState(targetWidth);
+  const prevCompactRef = useRef(isCompactViewport);
+
+  useEffect(() => {
+    if (prevCompactRef.current !== isCompactViewport) {
+      prevCompactRef.current = isCompactViewport;
+      setRequestedWidth(targetWidth);
+      return;
+    }
+    if (targetWidth === requestedWidth) return;
+    const timer = setTimeout(() => {
+      setRequestedWidth(targetWidth);
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [targetWidth, requestedWidth, isCompactViewport]);
+
   useEffect(() => {
     setDisplayedSpread(null);
     setSpreadLoading(false);
+    setScrubPage(null);
+    isScrubbingRef.current = false;
   }, [identifier]);
+
+  useEffect(() => {
+    if (scrubPage === null) return;
+    const commitScrub = () => {
+      if (isScrubbingRef.current) {
+        isScrubbingRef.current = false;
+        setCurrentPage(scrubPage);
+        setScrubPage(null);
+      }
+    };
+    window.addEventListener('pointerup', commitScrub);
+    window.addEventListener('pointercancel', commitScrub);
+    return () => {
+      window.removeEventListener('pointerup', commitScrub);
+      window.removeEventListener('pointercancel', commitScrub);
+    };
+  }, [scrubPage]);
 
   useEffect(() => {
     if (viewMode === 'scroll') {
@@ -229,22 +284,32 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
     };
   }, [identifier, manifest, viewMode, visiblePages, requestedWidth]);
 
-  // Prefetch next 3 pages & previous 1 page
+  // Prefetch next 3 pages & previous 1 page after active spread is displayed
   useEffect(() => {
-    if (!manifest || viewMode === 'scroll') return;
-    const toPrefetch = [
-      currentPage - 1,
-      currentPage + 1,
-      currentPage + 2,
-      currentPage + 3,
-      currentPage + 4,
-    ].filter((p) => p >= 0 && p < manifest.pageCount && !visiblePages.includes(p));
+    if (!manifest || viewMode === 'scroll' || visiblePages.length === 0) return;
+    const activeReady =
+      displayedSpread !== null &&
+      displayedSpread.pages.length === visiblePages.length &&
+      displayedSpread.pages.every((p, idx) => p === visiblePages[idx]);
+    if (!activeReady) return;
 
-    for (const p of toPrefetch) {
-      const img = new Image();
-      img.src = `/api/reader/${encodeURIComponent(identifier)}/page/${p}?w=${requestedWidth}`;
-    }
-  }, [identifier, manifest, currentPage, visiblePages, viewMode, requestedWidth]);
+    const timer = setTimeout(() => {
+      const toPrefetch = [
+        currentPage - 1,
+        currentPage + 1,
+        currentPage + 2,
+        currentPage + 3,
+        currentPage + 4,
+      ].filter((p) => p >= 0 && p < manifest.pageCount && !visiblePages.includes(p));
+
+      for (const p of toPrefetch) {
+        const img = new Image();
+        img.src = `/api/reader/${encodeURIComponent(identifier)}/page/${p}?w=${baseWidth}`;
+      }
+    }, 180);
+
+    return () => clearTimeout(timer);
+  }, [identifier, manifest, currentPage, visiblePages, displayedSpread, viewMode, baseWidth]);
 
   const goPrev = useCallback(() => {
     if (!manifest) return;
@@ -336,6 +401,7 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
           <img
             src={coverUrl(identifier)}
             alt={magazineName ?? 'Issue cover'}
+            decoding="async"
             onError={() => setCoverFailed(true)}
             className="mt-5 h-64 w-auto max-w-[220px] rounded-xl bg-zinc-900 object-contain shadow-2xl ring-1 ring-zinc-800 sm:h-72"
           />
@@ -352,7 +418,7 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
           <Lock className="h-6 w-6" />
         </div>
         <h2 className="mt-4 text-lg font-semibold text-zinc-100">
-          Unable to Stream This Issue
+          {accessRestricted ? 'Borrow-Only on Internet Archive' : 'Unable to Stream This Issue'}
         </h2>
         <p className="mt-1.5 max-w-md text-sm text-zinc-400">
           {error ?? 'This item may be borrow-only or does not have an IIIF manifest on Internet Archive.'}
@@ -364,15 +430,17 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
           >
             Go Back
           </button>
-          <button
-            onClick={() => setRetryKey((k) => k + 1)}
-            className="flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-4 py-2 text-sm text-zinc-200 hover:bg-zinc-800"
-          >
-            <RotateCcw className="h-4 w-4" />
-            Try Again
-          </button>
+          {!accessRestricted && (
+            <button
+              onClick={() => setRetryKey((k) => k + 1)}
+              className="flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-4 py-2 text-sm text-zinc-200 hover:bg-zinc-800"
+            >
+              <RotateCcw className="h-4 w-4" />
+              Try Again
+            </button>
+          )}
           <a
-            href={`https://archive.org/details/${identifier.split('/').map(encodeURIComponent).join('/')}`}
+            href={archiveDetailsUrl(identifier)}
             target="_blank"
             rel="noreferrer"
             className="flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2 text-sm font-semibold text-zinc-950 hover:bg-amber-400"
@@ -401,6 +469,9 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
         moved: true,
         pinchStartDist: dist || 1,
         pinchStartZoom: zoom,
+        liveZoom: zoom,
+        livePanX: pan.x,
+        livePanY: pan.y,
       };
       return;
     }
@@ -415,10 +486,13 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
         lastY: t.clientY,
         startPanX: pan.x,
         startPanY: pan.y,
+        livePanX: pan.x,
+        livePanY: pan.y,
         startTime: Date.now(),
         moved: false,
         pinchStartDist: 0,
         pinchStartZoom: zoom,
+        liveZoom: zoom,
       };
     }
   };
@@ -427,8 +501,14 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
     const state = touchStateRef.current;
     if (e.touches.length === 2 && state.mode === 'pinch') {
       const dist = getTouchDist(e.touches[0], e.touches[1]);
-      const nextZoom = Math.min(3, Math.max(1, state.pinchStartZoom * (dist / state.pinchStartDist)));
-      setZoom(Number(nextZoom.toFixed(2)));
+      const nextZoom = Number(
+        Math.min(3, Math.max(1, state.pinchStartZoom * (dist / state.pinchStartDist))).toFixed(2)
+      );
+      state.liveZoom = nextZoom;
+      if (stageContentRef.current) {
+        stageContentRef.current.style.transition = 'none';
+        stageContentRef.current.style.transform = `translate3d(${state.livePanX}px, ${state.livePanY}px, 0) scale(${nextZoom})`;
+      }
       return;
     }
 
@@ -443,10 +523,14 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
       state.lastY = t.clientY;
 
       if (state.mode === 'pan' && zoom > 1.05) {
-        setPan({
-          x: state.startPanX + dx,
-          y: state.startPanY + dy,
-        });
+        const nextPanX = state.startPanX + dx;
+        const nextPanY = state.startPanY + dy;
+        state.livePanX = nextPanX;
+        state.livePanY = nextPanY;
+        if (stageContentRef.current) {
+          stageContentRef.current.style.transition = 'none';
+          stageContentRef.current.style.transform = `translate3d(${nextPanX}px, ${nextPanY}px, 0) scale(${state.liveZoom})`;
+        }
       }
     }
   };
@@ -454,11 +538,21 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
   const handleStageTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
     lastTouchTimeRef.current = Date.now();
     const state = touchStateRef.current;
+    if (stageContentRef.current) {
+      stageContentRef.current.style.transition = '';
+    }
 
     if (state.mode === 'pinch') {
       if (e.touches.length < 2) {
+        setZoom(state.liveZoom);
         state.mode = 'none';
       }
+      return;
+    }
+
+    if (state.mode === 'pan' && state.moved) {
+      setPan({ x: state.livePanX, y: state.livePanY });
+      state.mode = 'none';
       return;
     }
 
@@ -534,7 +628,7 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
                 {issue?.title ?? manifest.title}
               </div>
               <div className="font-mono-code text-[11px] text-zinc-500">
-                Page {currentPage + 1} of {manifest.pageCount}
+                Page {(scrubPage ?? currentPage) + 1} of {manifest.pageCount}
               </div>
             </div>
           </div>
@@ -675,6 +769,18 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
               <Film className="h-4 w-4" />
             </button>
 
+            <a
+              href={archiveDetailsUrl(identifier)}
+              target="_blank"
+              rel="noreferrer"
+              title="Open on Archive.org"
+              aria-label="Open on Archive.org"
+              className="flex h-9 items-center justify-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 text-xs text-zinc-400 hover:border-zinc-700 hover:text-amber-300 sm:h-10"
+            >
+              <ExternalLink className="h-4 w-4" />
+              <span className="hidden xl:inline">Archive.org</span>
+            </a>
+
             {canFullscreen && (
               <button
                 onClick={toggleFullscreen}
@@ -700,12 +806,21 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
         >
           <div className="mx-auto flex max-w-4xl flex-col items-center gap-4">
             {manifest.pages.map((p) => (
-              <div key={p.index} className="w-full text-center">
+              <div
+                key={p.index}
+                className="w-full text-center"
+                style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 900px' }}
+              >
                 <img
                   src={`/api/reader/${encodeURIComponent(identifier)}/page/${p.index}?w=${requestedWidth}`}
                   alt={p.label}
                   loading="lazy"
-                  style={{ width: `${Math.min(100, zoom * 100)}%` }}
+                  decoding="async"
+                  style={{
+                    width: `${Math.min(100, zoom * 100)}%`,
+                    aspectRatio:
+                      p.width > 0 && p.height > 0 ? `${p.width} / ${p.height}` : '3 / 4',
+                  }}
                   className="mx-auto rounded bg-zinc-900 shadow-2xl"
                 />
                 <div className="mt-1 font-mono-code text-[11px] text-zinc-500">
@@ -721,6 +836,7 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
           onTouchStart={handleStageTouchStart}
           onTouchMove={handleStageTouchMove}
           onTouchEnd={handleStageTouchEnd}
+          onTouchCancel={handleStageTouchEnd}
           onClick={(e) => {
             if (Date.now() - lastTouchTimeRef.current < 500) return;
             if (e.target === e.currentTarget) {
@@ -756,10 +872,12 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
           )}
 
           <div
+            ref={stageContentRef}
             className="flex h-full w-full items-center justify-center gap-1 transition-transform duration-75"
             style={{
               transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
               transformOrigin: 'center center',
+              willChange: zoom > 1.05 ? 'transform' : undefined,
             }}
           >
             {!displayedSpread ? (
@@ -813,6 +931,7 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
                   src={`/api/reader/${encodeURIComponent(identifier)}/page/${p.index}?w=180`}
                   alt={`Thumb ${p.index + 1}`}
                   loading="lazy"
+                  decoding="async"
                   className="h-20 w-14 rounded-xs bg-zinc-900 object-cover"
                 />
                 <div className="mt-0.5 text-center font-mono-code text-[10px] text-zinc-400">
@@ -839,8 +958,27 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
             type="range"
             min={0}
             max={Math.max(0, manifest.pageCount - 1)}
-            value={currentPage}
-            onChange={(e) => setCurrentPage(Number(e.target.value))}
+            value={scrubPage ?? currentPage}
+            onPointerDown={() => {
+              isScrubbingRef.current = true;
+            }}
+            onChange={(e) => {
+              const next = Number(e.target.value);
+              if (isScrubbingRef.current) {
+                setScrubPage(next);
+              } else {
+                setCurrentPage(next);
+              }
+            }}
+            onPointerUp={() => {
+              if (isScrubbingRef.current) {
+                isScrubbingRef.current = false;
+                if (scrubPage !== null) {
+                  setCurrentPage(scrubPage);
+                  setScrubPage(null);
+                }
+              }
+            }}
             className="h-2 flex-1 cursor-pointer accent-amber-500"
           />
 

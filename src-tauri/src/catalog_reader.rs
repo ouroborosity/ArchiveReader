@@ -1,3 +1,4 @@
+use crate::featured::FEATURED_MAGAZINES;
 use crate::user_db::UserDb;
 use archive_core::language::normalize_language;
 use archive_core::paths::AppPaths;
@@ -55,6 +56,7 @@ pub struct CatalogReader {
     paths: AppPaths,
     conn: Mutex<Option<Connection>>,
     language_reverse_map: Mutex<Option<HashMap<String, Vec<String>>>>,
+    available_filters_cache: Mutex<Option<AvailableFilters>>,
 }
 
 impl CatalogReader {
@@ -63,6 +65,7 @@ impl CatalogReader {
             paths,
             conn: Mutex::new(None),
             language_reverse_map: Mutex::new(None),
+            available_filters_cache: Mutex::new(None),
         }
     }
 
@@ -77,6 +80,7 @@ impl CatalogReader {
 
     pub fn close(&self) {
         *self.language_reverse_map.lock().unwrap() = None;
+        *self.available_filters_cache.lock().unwrap() = None;
         *self.conn.lock().unwrap() = None;
     }
 
@@ -97,7 +101,12 @@ impl CatalogReader {
             }
             let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
             let conn = Connection::open_with_flags(&self.paths.catalog_db_path, flags).ok()?;
-            let _ = conn.execute_batch("PRAGMA busy_timeout = 10000;");
+            let _ = conn.execute_batch(
+                "PRAGMA busy_timeout = 10000;
+                 PRAGMA cache_size = -16000;
+                 PRAGMA temp_store = MEMORY;
+                 PRAGMA mmap_size = 67108864;",
+            );
             *guard = Some(conn);
         }
         guard.as_ref().map(f)
@@ -487,6 +496,9 @@ impl CatalogReader {
     }
 
     pub fn get_available_filters(&self) -> AvailableFilters {
+        if let Some(cached) = self.available_filters_cache.lock().unwrap().as_ref() {
+            return cached.clone();
+        }
         let Some(filters) = self.with_conn(|db| {
             let count_facets = |col: &str| -> Vec<String> {
                 let sql = format!(
@@ -548,6 +560,7 @@ impl CatalogReader {
             };
         };
 
+        *self.available_filters_cache.lock().unwrap() = Some(filters.clone());
         filters
     }
 
@@ -624,12 +637,21 @@ impl CatalogReader {
     }
 
     pub fn get_featured_series_map(&self) -> HashMap<String, FeaturedEntry> {
+        if FEATURED_MAGAZINES.is_empty() {
+            return HashMap::new();
+        }
+        let placeholders = vec!["?"; FEATURED_MAGAZINES.len()].join(", ");
+        let sql = format!(
+            "SELECT id, issue_count, cover_identifier FROM series WHERE issue_count > 0 AND id IN ({placeholders})"
+        );
+        let params: Vec<Value> = FEATURED_MAGAZINES
+            .iter()
+            .map(|f| Value::from(f.id.to_string()))
+            .collect();
         self.with_conn(|db| {
-            let mut map = HashMap::new();
-            if let Ok(mut stmt) = db.prepare(
-                "SELECT id, issue_count, cover_identifier FROM series WHERE issue_count > 0",
-            ) {
-                if let Ok(rows) = stmt.query_map([], |r| {
+            let mut map = HashMap::with_capacity(FEATURED_MAGAZINES.len());
+            if let Ok(mut stmt) = db.prepare(&sql) {
+                if let Ok(rows) = stmt.query_map(params_from_iter(params), |r| {
                     Ok((
                         r.get::<_, String>(0)?,
                         r.get::<_, i64>(1)?,

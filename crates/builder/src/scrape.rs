@@ -6,9 +6,10 @@ use archive_core::types::RawIAItem;
 use chrono::{Duration as ChronoDuration, Utc};
 use reqwest::Client;
 use serde::Deserialize;
+use std::collections::HashSet;
 use std::time::Duration;
 
-const USER_AGENT: &str = "ArchiveReaderBuilder/1.0 (https://localhost; catalog builder)";
+const USER_AGENT: &str = concat!("ArchiveReaderBuilder/", env!("CARGO_PKG_VERSION"), " (https://github.com/ouroborosity/ArchiveReader; catalog builder)");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScrapeMode {
@@ -73,6 +74,8 @@ pub async fn run_scrape(
         None
     };
     let mut imported_this_run: usize = 0;
+    let track_for_prune = mode == ScrapeMode::Full && reset_cursor;
+    let mut seen_root_ids: HashSet<String> = HashSet::new();
 
     let since_date = db
         .get_sync_state("last_full_sync_date")
@@ -143,6 +146,14 @@ pub async fn run_scrape(
             break;
         }
 
+        if track_for_prune {
+            for item in &items {
+                if !item.identifier.is_empty() {
+                    seen_root_ids.insert(item.identifier.clone());
+                }
+            }
+        }
+
         let parsed: Vec<_> = items.iter().map(parse_ia_item).collect();
         if mode == ScrapeMode::Backfill {
             let meta: Vec<SeriesMetadataUpdate> = parsed
@@ -192,9 +203,32 @@ pub async fn run_scrape(
         tokio::time::sleep(Duration::from_millis(1500)).await;
     }
 
+    let mut pruned_issues = 0usize;
+    if track_for_prune {
+        let (existing_issues, _) = db.get_catalog_counts().unwrap_or((0, 0));
+        if !seen_root_ids.is_empty() && (seen_root_ids.len() >= 1000 || existing_issues < 1000) {
+            let (del_issues, del_packs) = db
+                .prune_missing_root_identifiers(&seen_root_ids)
+                .map_err(|e| e.to_string())?;
+            pruned_issues = del_issues;
+            if del_issues > 0 || del_packs > 0 {
+                println!(
+                    "[builder] Pruned {} removed issue(s) and {} stale pack record(s).",
+                    del_issues, del_packs
+                );
+            }
+        } else {
+            eprintln!(
+                "[builder] Warning: skipping prune (seen {} root items vs {} existing issues).",
+                seen_root_ids.len(),
+                existing_issues
+            );
+        }
+    }
+
     if mode != ScrapeMode::Backfill {
         let unpack_res = run_unpack_packs(db, UnpackOptions::default()).await?;
-        if imported_this_run > 0 || unpack_res.unpacked_packs > 0 {
+        if imported_this_run > 0 || unpack_res.unpacked_packs > 0 || pruned_issues > 0 {
             println!("[builder] Re-organizing & refreshing FTS5 index...");
             db.reorganize_catalog().map_err(|e| e.to_string())?;
             println!("[builder] Compacting catalog.db...");

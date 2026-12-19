@@ -16,10 +16,27 @@ use url::Url;
 pub const DEFAULT_CATALOG_MANIFEST_URL: &str =
     "https://github.com/ouroborosity/ArchiveReader/releases/download/catalog-latest/catalog-manifest.json";
 
+fn default_schema_version() -> u32 {
+    1
+}
+
+fn validate_schema_version(remote: &RemoteCatalogManifest) -> Result<(), String> {
+    if remote.schema_version > archive_core::CATALOG_SCHEMA_VERSION {
+        return Err(format!(
+            "This catalog snapshot requires a newer version of ArchiveReader (schema v{}, supported v{}). Please update ArchiveReader from GitHub Releases.",
+            remote.schema_version,
+            archive_core::CATALOG_SCHEMA_VERSION
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteCatalogManifest {
     pub version: String,
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
     pub built_at: i64,
     pub issue_count: i64,
     pub series_count: i64,
@@ -116,6 +133,7 @@ impl CatalogUpdater {
             .unwrap_or_else(|| self.get_configured_manifest_url(user_db));
 
         let remote = self.read_manifest(client, &manifest_url).await?;
+        validate_schema_version(&remote)?;
         let current = catalog.get_catalog_info();
         let update_available =
             !current.available || current.version.as_deref() != Some(remote.version.as_str());
@@ -145,6 +163,7 @@ impl CatalogUpdater {
             .unwrap_or_else(|| self.get_configured_manifest_url(user_db));
 
         let remote = self.read_manifest(client, &manifest_url).await?;
+        validate_schema_version(&remote)?;
 
         let gz_source = if is_http_url(&remote.url) {
             remote.url.clone()
@@ -168,7 +187,7 @@ impl CatalogUpdater {
                 let res = fetch_with_retry(
                     client,
                     &gz_source,
-                    |c, u| c.get(u),
+                    |c, u| c.get(u).header("Accept-Encoding", "identity"),
                     RetryOptions {
                         timeout_ms: Some(180_000),
                         ..Default::default()
@@ -255,4 +274,47 @@ impl CatalogUpdater {
 fn is_http_url(s: &str) -> bool {
     let lower = s.to_ascii_lowercase();
     lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manifest_without_schema_version_defaults_to_v1_and_passes() {
+        let raw = r#"{
+            "version": "2026-12-18T00:00:00.000Z",
+            "builtAt": 1766016000000,
+            "issueCount": 100,
+            "seriesCount": 10,
+            "uncompressedBytes": 1024,
+            "compressedBytes": 512,
+            "sha256": "abc",
+            "fileName": "catalog.db.gz",
+            "url": "catalog.db.gz"
+        }"#;
+        let manifest: RemoteCatalogManifest = serde_json::from_str(raw).unwrap();
+        assert_eq!(manifest.schema_version, 1);
+        assert!(validate_schema_version(&manifest).is_ok());
+    }
+
+    #[test]
+    fn manifest_with_newer_schema_version_is_rejected() {
+        let raw = r#"{
+            "version": "2026-12-18T00:00:00.000Z",
+            "schemaVersion": 99,
+            "builtAt": 1766016000000,
+            "issueCount": 100,
+            "seriesCount": 10,
+            "uncompressedBytes": 1024,
+            "compressedBytes": 512,
+            "sha256": "abc",
+            "fileName": "catalog.db.gz",
+            "url": "catalog.db.gz"
+        }"#;
+        let manifest: RemoteCatalogManifest = serde_json::from_str(raw).unwrap();
+        assert_eq!(manifest.schema_version, 99);
+        let err = validate_schema_version(&manifest).unwrap_err();
+        assert!(err.contains("requires a newer version"));
+    }
 }

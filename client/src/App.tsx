@@ -145,7 +145,7 @@ export function App() {
   }
 
   return (
-    <div className="min-h-screen bg-[#0f1115] text-zinc-100">
+    <div className="flex min-h-screen flex-col bg-[#0f1115] text-zinc-100">
       <TopBar
         searchQuery={searchQuery}
         onSearchChange={(q) => {
@@ -164,24 +164,71 @@ export function App() {
         onInstallApp={installPrompt ? () => void handleInstallApp() : undefined}
       />
 
-      {route.name === 'home' && (
-        <HomePage
-          searchQuery={searchQuery}
-          refreshTrigger={refreshTrigger}
-          catalogStatus={catalogStatus}
-          onOpenSeries={openSeries}
-          onOpenReader={openReader}
-        />
-      )}
+      <div className="flex-1">
+        {route.name === 'home' && (
+          <HomePage
+            searchQuery={searchQuery}
+            refreshTrigger={refreshTrigger}
+            catalogStatus={catalogStatus}
+            onOpenSeries={openSeries}
+            onOpenReader={openReader}
+          />
+        )}
 
-      {route.name === 'series' && (
-        <SeriesPage
-          seriesId={route.id}
-          nameHint={route.nameHint}
-          onBack={() => navigate('/')}
-          onOpenReader={openReader}
-        />
-      )}
+        {route.name === 'series' && (
+          <SeriesPage
+            seriesId={route.id}
+            nameHint={route.nameHint}
+            onBack={() => navigate('/')}
+            onOpenReader={openReader}
+          />
+        )}
+      </div>
+
+      <footer className="safe-bottom safe-x mt-8 border-t border-zinc-800/70 bg-[#0c0e12] px-4 py-5 text-[11px] leading-relaxed text-zinc-500 sm:px-6">
+        <div className="mx-auto flex max-w-7xl flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <p className="max-w-3xl">
+            ArchiveReader is an independent, unofficial client not affiliated with or endorsed by the
+            Internet Archive or any magazine publisher. No magazine scans are hosted here; all covers
+            and pages stream directly from Internet Archive. Users are responsible for respecting
+            copyright laws in their jurisdiction.
+          </p>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 whitespace-nowrap">
+            <a
+              href="https://archive.org/"
+              target="_blank"
+              rel="noreferrer"
+              className="hover:text-zinc-300 hover:underline"
+            >
+              Internet Archive
+            </a>
+            <a
+              href="https://archive.org/about/terms.php"
+              target="_blank"
+              rel="noreferrer"
+              className="hover:text-zinc-300 hover:underline"
+            >
+              IA Terms &amp; Copyright
+            </a>
+            <a
+              href="https://creativecommons.org/licenses/by-sa/4.0/"
+              target="_blank"
+              rel="noreferrer"
+              className="hover:text-zinc-300 hover:underline"
+            >
+              Wikipedia (CC BY-SA 4.0)
+            </a>
+            <a
+              href="https://creativecommons.org/publicdomain/zero/1.0/"
+              target="_blank"
+              rel="noreferrer"
+              className="hover:text-zinc-300 hover:underline"
+            >
+              Wikidata (CC0)
+            </a>
+          </div>
+        </div>
+      </footer>
 
       <CatalogUpdateModal
         open={catalogOpen}

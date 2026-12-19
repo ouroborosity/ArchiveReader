@@ -10,7 +10,25 @@ permissions:
   contents: write
 
 jobs:
+  verify-version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Verify version consistency
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            node scripts/bump-version.mjs --check "${{ github.ref_name }}"
+          else
+            node scripts/bump-version.mjs --check
+          fi
+
   build-windows-portable:
+    needs: [verify-version]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -64,6 +82,7 @@ jobs:
           path: ArchiveReader-windows-x64-portable.zip
 
   build-android-apk:
+    needs: [verify-version]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

@@ -192,6 +192,7 @@ export interface CatalogStatus {
 
 export interface RemoteCatalogManifest {
   version: string;
+  schemaVersion?: number;
   builtAt: number;
   issueCount: number;
   seriesCount: number;
@@ -239,6 +240,7 @@ export interface CacheStats {
 }
 
 export interface AppSettingsResponse {
+  appVersion?: string;
   cache: CacheSettings;
   cacheStats: CacheStats;
   readingHistoryCount: number;
@@ -249,6 +251,22 @@ export function coverUrl(identifier: string): string {
   return identifier.includes('/') ? `${base}?v=2` : base;
 }
 
+export function archiveDetailsUrl(identifier: string): string {
+  return `https://archive.org/details/${identifier.split('/').map(encodeURIComponent).join('/')}`;
+}
+
+export class ApiError extends Error {
+  status: number;
+  data: Record<string, unknown>;
+
+  constructor(message: string, status: number, data: Record<string, unknown>) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.data = data;
+  }
+}
+
 async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     ...init,
@@ -257,9 +275,13 @@ async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
       ...(init?.headers ?? {}),
     },
   });
-  const data = await res.json();
+  const data = (await res.json()) as Record<string, unknown>;
   if (!res.ok) {
-    throw new Error((data as { error?: string }).error || `HTTP ${res.status}`);
+    const message =
+      typeof data.error === 'string' && data.error.trim()
+        ? data.error
+        : `HTTP ${res.status}`;
+    throw new ApiError(message, res.status, data);
   }
   return data as T;
 }

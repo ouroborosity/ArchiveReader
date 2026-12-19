@@ -1,6 +1,6 @@
 [package]
 name = "archive-reader"
-version = "1.0.0"
+version.workspace = true
 edition = "2021"
 
 [lib]
@@ -23,7 +23,7 @@ flate2 = "1.0"
 hex = "0.4"
 mime_guess = "2"
 regex = "1.11"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "gzip", "brotli", "http2"] }
 rusqlite = { version = "0.34", features = ["bundled"] }
 rust-embed = "8"
 serde = { version = "1.0", features = ["derive"] }

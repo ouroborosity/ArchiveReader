@@ -53,6 +53,9 @@ jobs:
         run: |
           if [ "${{ inputs.full_rebuild }}" = "true" ]; then
             ./target/release/archive-builder sync --full --reset
+          elif [ "${{ github.event_name }}" = "schedule" ] && [ "$(date -u +%-d)" -le 7 ]; then
+            echo "Monthly scheduled prune run (first Sunday of the month): running full sync with --reset against seeded catalog."
+            ./target/release/archive-builder sync --full --reset
           else
             ./target/release/archive-builder sync
           fi

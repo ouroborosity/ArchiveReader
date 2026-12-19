@@ -1,5 +1,10 @@
-const SHELL_CACHE = 'ar-shell-v2';
-const MEDIA_CACHE = 'ar-media-v2';
+const SHELL_CACHE = 'ar-shell-v3';
+const MEDIA_CACHE = 'ar-media-v3';
+const MAX_MEDIA_ENTRIES = 250;
+const IS_LOOPBACK =
+  self.location.hostname === '127.0.0.1' ||
+  self.location.hostname === 'localhost' ||
+  self.location.hostname === '[::1]';
 
 const PRECACHE_URLS = [
   '/',
@@ -36,8 +41,11 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  // Media images: covers and reader pages -> cache-first
+  // Media images: covers and reader pages -> cache-first (skip on loopback where Rust caches on disk)
   if (url.pathname.startsWith('/api/img/') || (url.pathname.startsWith('/api/reader/') && url.pathname.includes('/page/'))) {
+    if (IS_LOOPBACK) {
+      return;
+    }
     event.respondWith(
       caches.open(MEDIA_CACHE).then(async (cache) => {
         const cached = await cache.match(request);
@@ -45,7 +53,13 @@ self.addEventListener('fetch', (event) => {
         const response = await fetch(request);
         const cacheControl = response.headers.get('cache-control') || '';
         if (response.ok && !cacheControl.includes('max-age=300')) {
-          cache.put(request, response.clone());
+          await cache.put(request, response.clone());
+          const keys = await cache.keys();
+          if (keys.length > MAX_MEDIA_ENTRIES) {
+            await Promise.all(
+              keys.slice(0, keys.length - MAX_MEDIA_ENTRIES).map((k) => cache.delete(k))
+            );
+          }
         }
         return response;
       })

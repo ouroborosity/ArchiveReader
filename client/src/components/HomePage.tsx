@@ -87,22 +87,29 @@ export function HomePage({
 
   useEffect(() => {
     let cancelled = false;
+    Promise.all([api.getFeatured(), api.getRecentReading({ limit: 8 })])
+      .then(([fRes, rRes]) => {
+        if (cancelled) return;
+        setFeatured(fRes.featured);
+        setRecent(rRes.recent);
+        setRecentTotalCount(rRes.totalCount);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshTrigger]);
+
+  useEffect(() => {
+    let cancelled = false;
     setLoading(true);
     const timer = setTimeout(
       () => {
-        Promise.all([
-          api.getSeriesList(searchQuery.trim(), sort, filters),
-          searchQuery.trim() ? Promise.resolve(null) : api.getFeatured(),
-          searchQuery.trim() ? Promise.resolve(null) : api.getRecentReading({ limit: 8 }),
-        ])
-          .then(([sRes, fRes, rRes]) => {
+        api
+          .getSeriesList(searchQuery.trim(), sort, filters)
+          .then((sRes) => {
             if (cancelled) return;
             setSeriesList(sRes.series);
-            if (fRes) setFeatured(fRes.featured);
-            if (rRes) {
-              setRecent(rRes.recent);
-              setRecentTotalCount(rRes.totalCount);
-            }
             setHasLoaded(true);
           })
           .finally(() => {
@@ -295,6 +302,7 @@ export function HomePage({
                       alt={item.title}
                       className="h-20 w-14 shrink-0 rounded-md bg-zinc-900 object-cover ring-1 ring-zinc-800"
                       loading="lazy"
+                      decoding="async"
                     />
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-xs font-medium text-amber-400">
@@ -431,6 +439,7 @@ export function HomePage({
                       alt={s.name}
                       className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
                       loading="lazy"
+                      decoding="async"
                     />
                   ) : (
                     <div className="flex h-full w-full items-center justify-center text-zinc-700">

@@ -3,7 +3,7 @@ use archive_core::paths::AppPaths;
 use serde::Serialize;
 use std::fs;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Mutex, RwLock};
 use std::time::{Instant, SystemTime};
 
 pub const DEFAULT_COVERS_CACHE_MB: i64 = 250;
@@ -58,6 +58,7 @@ struct PruneKindState {
 pub struct CacheManager {
     prune_covers: Mutex<PruneKindState>,
     prune_pages: Mutex<PruneKindState>,
+    cached_settings: RwLock<Option<CacheSettings>>,
 }
 
 impl CacheManager {
@@ -71,10 +72,14 @@ impl CacheManager {
                 writes: 0,
                 last_prune_at: None,
             }),
+            cached_settings: RwLock::new(None),
         }
     }
 
     pub fn get_cache_settings(&self, user_db: &UserDb) -> CacheSettings {
+        if let Some(cached) = self.cached_settings.read().unwrap().as_ref() {
+            return cached.clone();
+        }
         let covers = user_db
             .get_app_setting(KEY_COVERS_LIMIT_MB)
             .and_then(|s| s.parse::<f64>().ok())
@@ -85,10 +90,12 @@ impl CacheManager {
             .and_then(|s| s.parse::<f64>().ok())
             .map(|n| clamp_limit_mb(n, DEFAULT_PAGES_CACHE_MB))
             .unwrap_or(DEFAULT_PAGES_CACHE_MB);
-        CacheSettings {
+        let settings = CacheSettings {
             covers_limit_mb: covers,
             pages_limit_mb: pages,
-        }
+        };
+        *self.cached_settings.write().unwrap() = Some(settings.clone());
+        settings
     }
 
     pub fn save_cache_settings(
@@ -109,6 +116,7 @@ impl CacheManager {
         };
         user_db.set_app_setting(KEY_COVERS_LIMIT_MB, &next.covers_limit_mb.to_string());
         user_db.set_app_setting(KEY_PAGES_LIMIT_MB, &next.pages_limit_mb.to_string());
+        *self.cached_settings.write().unwrap() = Some(next.clone());
         self.enforce_cache_limits(user_db, paths);
         next
     }
@@ -137,7 +145,27 @@ impl CacheManager {
         );
     }
 
+    #[allow(dead_code)]
     pub fn maybe_prune(&self, kind: CacheKind, user_db: &UserDb, paths: &AppPaths) {
+        if let Some((dir, max_bytes)) = self.next_prune_target(kind, user_db, paths) {
+            prune_dir_to_limit(&dir, max_bytes);
+        }
+    }
+
+    pub fn maybe_prune_async(&self, kind: CacheKind, user_db: &UserDb, paths: &AppPaths) {
+        if let Some((dir, max_bytes)) = self.next_prune_target(kind, user_db, paths) {
+            tokio::task::spawn_blocking(move || {
+                prune_dir_to_limit(&dir, max_bytes);
+            });
+        }
+    }
+
+    fn next_prune_target(
+        &self,
+        kind: CacheKind,
+        user_db: &UserDb,
+        paths: &AppPaths,
+    ) -> Option<(std::path::PathBuf, u64)> {
         let should_run = {
             let mut state = match kind {
                 CacheKind::Covers => self.prune_covers.lock().unwrap(),
@@ -156,22 +184,20 @@ impl CacheManager {
             }
         };
 
-        if should_run {
-            let settings = self.get_cache_settings(user_db);
-            match kind {
-                CacheKind::Covers => {
-                    prune_dir_to_limit(
-                        &paths.cache_covers_dir,
-                        (settings.covers_limit_mb.max(0) as u64) * 1024 * 1024,
-                    );
-                }
-                CacheKind::Pages => {
-                    prune_dir_to_limit(
-                        &paths.cache_pages_dir,
-                        (settings.pages_limit_mb.max(0) as u64) * 1024 * 1024,
-                    );
-                }
-            }
+        if !should_run {
+            return None;
+        }
+
+        let settings = self.get_cache_settings(user_db);
+        match kind {
+            CacheKind::Covers => Some((
+                paths.cache_covers_dir.clone(),
+                (settings.covers_limit_mb.max(0) as u64) * 1024 * 1024,
+            )),
+            CacheKind::Pages => Some((
+                paths.cache_pages_dir.clone(),
+                (settings.pages_limit_mb.max(0) as u64) * 1024 * 1024,
+            )),
         }
     }
 

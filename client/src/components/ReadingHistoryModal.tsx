@@ -137,6 +137,7 @@ export function ReadingHistoryModal({
                         alt={item.title}
                         className="h-16 w-12 shrink-0 rounded-md bg-zinc-900 object-cover ring-1 ring-zinc-800"
                         loading="lazy"
+                        decoding="async"
                       />
                       <div className="min-w-0 flex-1">
                         <div className="truncate text-xs font-medium text-amber-400">

@@ -50,10 +50,19 @@ impl AppState {
         let iiif = Arc::new(IiifService::new());
         let http_client = Client::builder()
             .timeout(Duration::from_secs(30))
+            .pool_max_idle_per_host(8)
+            .tcp_keepalive(Duration::from_secs(30))
             .build()
             .unwrap_or_else(|_| Client::new());
 
-        cache.enforce_cache_limits(&user_db, &paths);
+        {
+            let cache_bg = Arc::clone(&cache);
+            let user_db_bg = Arc::clone(&user_db);
+            let paths_bg = paths.clone();
+            std::thread::spawn(move || {
+                cache_bg.enforce_cache_limits(&user_db_bg, &paths_bg);
+            });
+        }
 
         Ok(Self {
             paths,
@@ -132,6 +141,7 @@ fn series_with_wiki_facts(series: &SeriesRow) -> Value {
 async fn health() -> Json<Value> {
     Json(json!({
         "ok": true,
+        "version": env!("CARGO_PKG_VERSION"),
         "time": chrono::Utc::now().timestamp_millis()
     }))
 }
@@ -447,6 +457,7 @@ async fn issue_patch(
 
 async fn settings_get(State(state): State<AppState>) -> Json<Value> {
     Json(json!({
+        "appVersion": env!("CARGO_PKG_VERSION"),
         "cache": state.cache.get_cache_settings(&state.user_db),
         "cacheStats": state.cache.get_cache_stats(&state.paths),
         "readingHistoryCount": state.user_db.get_reading_history_count(),
@@ -498,6 +509,9 @@ async fn settings_cache_clear(
         _ => ClearTarget::All,
     };
     let (deleted_files, freed_bytes) = state.cache.clear_cache(target, &state.paths);
+    if matches!(target, ClearTarget::Manifests | ClearTarget::All) {
+        state.iiif.clear_manifest_cache();
+    }
     Json(json!({
         "deletedFiles": deleted_files,
         "freedBytes": freed_bytes,
@@ -647,6 +661,16 @@ async fn reader_manifest(
     Path(identifier): Path<String>,
 ) -> (StatusCode, Json<Value>) {
     let issue = state.catalog.get_issue_by_id(&identifier);
+    if issue.as_ref().is_some_and(|i| i.access_restricted == 1) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "This issue is borrow-only on Internet Archive and cannot be streamed directly in ArchiveReader. Open it on Archive.org to borrow it with an Internet Archive account.",
+                "issue": issue,
+                "accessRestricted": true,
+            })),
+        );
+    }
     let progress = state.user_db.get_reading_progress(&identifier);
 
     match state.iiif.get_reader_manifest(&state.paths, &identifier).await {
@@ -699,6 +723,20 @@ async fn reader_page(
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "Invalid page index" })),
+        )
+            .into_response();
+    }
+    if state
+        .catalog
+        .get_issue_by_id(&identifier)
+        .is_some_and(|i| i.access_restricted == 1)
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "This issue is borrow-only on Internet Archive and must be borrowed on Archive.org.",
+                "accessRestricted": true,
+            })),
         )
             .into_response();
     }
@@ -773,9 +811,19 @@ async fn cover_image(
     State(state): State<AppState>,
     Path(identifier): Path<String>,
 ) -> Response {
+    let is_restricted = state
+        .catalog
+        .get_issue_by_id(&identifier)
+        .is_some_and(|i| i.access_restricted == 1);
     match state
         .iiif
-        .fetch_cover_image(&state.paths, &state.user_db, &state.cache, &identifier)
+        .fetch_cover_image(
+            &state.paths,
+            &state.user_db,
+            &state.cache,
+            &identifier,
+            is_restricted,
+        )
         .await
     {
         Ok((bytes, ct, is_fallback)) => {
@@ -820,6 +868,13 @@ async fn static_handler(uri: axum::http::Uri) -> Response {
 
     if effective_path == "index.html" || effective_path == "sw.js" {
         builder = builder.header(header::CACHE_CONTROL, "no-cache");
+    } else if effective_path.starts_with("assets/") {
+        builder = builder.header(
+            header::CACHE_CONTROL,
+            "public, max-age=31536000, immutable",
+        );
+    } else {
+        builder = builder.header(header::CACHE_CONTROL, "public, max-age=86400");
     }
 
     builder
@@ -853,5 +908,100 @@ mod tests {
         let bytes = res.into_body().collect().await.unwrap().to_bytes();
         let json: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(json["identifier"], "OMNI197908/Best_of_OMNI_1_1980");
+    }
+
+    #[tokio::test]
+    async fn borrow_only_issue_short_circuits_manifest_and_page_with_403() {
+        let base_dir = std::env::temp_dir().join(format!(
+            "ar_api_restricted_{}_{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let paths = AppPaths::from_data_dir(base_dir.clone());
+        paths.ensure_dirs().unwrap();
+
+        let conn = rusqlite::Connection::open(&paths.catalog_db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE series (
+               id TEXT PRIMARY KEY,
+               name TEXT NOT NULL,
+               sort_name TEXT NOT NULL,
+               ia_collection TEXT,
+               description TEXT,
+               cover_identifier TEXT,
+               issue_count INTEGER NOT NULL DEFAULT 0,
+               first_year INTEGER,
+               last_year INTEGER,
+               cadence TEXT NOT NULL DEFAULT 'auto',
+               timeline_mode TEXT NOT NULL DEFAULT 'auto',
+               wiki_title TEXT,
+               wiki_summary TEXT,
+               wiki_url TEXT,
+               wiki_thumbnail TEXT,
+               wiki_wikidata_id TEXT,
+               wiki_facts_json TEXT,
+               wiki_status TEXT NOT NULL DEFAULT 'pending',
+               wiki_fetched_at INTEGER,
+               topics TEXT,
+               country TEXT,
+               language TEXT,
+               publisher TEXT,
+               total_downloads INTEGER NOT NULL DEFAULT 0,
+               open_issue_count INTEGER NOT NULL DEFAULT 0,
+               updated_at INTEGER NOT NULL
+             );
+             CREATE TABLE issues (
+               identifier TEXT PRIMARY KEY,
+               series_id TEXT NOT NULL,
+               title TEXT NOT NULL,
+               raw_date TEXT,
+               pub_year INTEGER,
+               pub_month INTEGER,
+               pub_month_end INTEGER,
+               pub_day INTEGER,
+               volume INTEGER,
+               issue_number INTEGER,
+               issue_number_end INTEGER,
+               is_special INTEGER NOT NULL DEFAULT 0,
+               special_label TEXT,
+               downloads INTEGER NOT NULL DEFAULT 0,
+               access_restricted INTEGER NOT NULL DEFAULT 0,
+               collections_json TEXT NOT NULL DEFAULT '[]',
+               user_override INTEGER NOT NULL DEFAULT 0,
+               created_at INTEGER NOT NULL
+             );
+             INSERT INTO series (id, name, sort_name, issue_count, updated_at)
+             VALUES ('test-mag', 'Test Mag', 'test mag', 1, 0);
+             INSERT INTO issues (identifier, series_id, title, access_restricted, created_at)
+             VALUES ('restricted-issue-1', 'test-mag', 'Test Mag #1', 1, 0);",
+        )
+        .unwrap();
+        drop(conn);
+
+        let state = AppState::new(paths).unwrap();
+        let app = build_router(state);
+
+        let manifest_req = Request::builder()
+            .uri("/api/reader/restricted-issue-1/manifest")
+            .body(Body::empty())
+            .unwrap();
+        let manifest_res = app.clone().oneshot(manifest_req).await.unwrap();
+        assert_eq!(manifest_res.status(), StatusCode::FORBIDDEN);
+        let manifest_bytes = manifest_res.into_body().collect().await.unwrap().to_bytes();
+        let manifest_json: Value = serde_json::from_slice(&manifest_bytes).unwrap();
+        assert_eq!(manifest_json["accessRestricted"], true);
+        assert_eq!(manifest_json["issue"]["identifier"], "restricted-issue-1");
+
+        let page_req = Request::builder()
+            .uri("/api/reader/restricted-issue-1/page/0")
+            .body(Body::empty())
+            .unwrap();
+        let page_res = app.oneshot(page_req).await.unwrap();
+        assert_eq!(page_res.status(), StatusCode::FORBIDDEN);
+        let page_bytes = page_res.into_body().collect().await.unwrap().to_bytes();
+        let page_json: Value = serde_json::from_slice(&page_bytes).unwrap();
+        assert_eq!(page_json["accessRestricted"], true);
+
+        let _ = std::fs::remove_dir_all(&base_dir);
     }
 }

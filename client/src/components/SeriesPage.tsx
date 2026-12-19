@@ -245,6 +245,7 @@ export function SeriesPage({ seriesId, nameHint, onBack, onOpenReader }: SeriesP
                     : series.wiki_thumbnail!
                 }
                 alt={series.name}
+                decoding="async"
                 className="h-52 w-38 rounded-xl bg-zinc-900 object-cover shadow-lg ring-1 ring-zinc-700/60"
               />
             ) : (
@@ -338,11 +339,33 @@ export function SeriesPage({ seriesId, nameHint, onBack, onOpenReader }: SeriesP
                     </a>
                     <span>
                       •{' '}
-                      {facts?.source === 'archive'
-                        ? 'Source: Internet Archive Metadata'
-                        : facts?.source === 'synthesized'
-                        ? 'Source: Archive Summary'
-                        : 'Text via Wikipedia (CC BY-SA) & Wikidata'}
+                      {facts?.source === 'archive' ? (
+                        'Source: Internet Archive Metadata'
+                      ) : facts?.source === 'synthesized' ? (
+                        'Source: Archive Summary'
+                      ) : (
+                        <>
+                          Text via Wikipedia (
+                          <a
+                            href="https://creativecommons.org/licenses/by-sa/4.0/"
+                            target="_blank"
+                            rel="noreferrer"
+                            className="underline decoration-zinc-600 hover:text-zinc-300"
+                          >
+                            CC BY-SA 4.0
+                          </a>
+                          ) &amp; Wikidata (
+                          <a
+                            href="https://creativecommons.org/publicdomain/zero/1.0/"
+                            target="_blank"
+                            rel="noreferrer"
+                            className="underline decoration-zinc-600 hover:text-zinc-300"
+                          >
+                            CC0
+                          </a>
+                          )
+                        </>
+                      )}
                     </span>
                   </div>
                 )}
@@ -455,6 +478,7 @@ export function SeriesPage({ seriesId, nameHint, onBack, onOpenReader }: SeriesP
                           alt={cand.name}
                           className="h-12 w-9 shrink-0 rounded bg-zinc-900 object-cover"
                           loading="lazy"
+                          decoding="async"
                         />
                       )}
                       <div className="min-w-0 flex-1">
@@ -1112,6 +1136,7 @@ function IssueCard({
           alt={issue.title}
           className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
           loading="lazy"
+          decoding="async"
         />
 
         {/* Top badges */}

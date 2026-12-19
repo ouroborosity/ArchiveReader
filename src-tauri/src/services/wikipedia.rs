@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
-const USER_AGENT: &str = "ArchiveReader/1.0 (https://localhost; local magazine rack reader)";
+const USER_AGENT: &str = concat!("ArchiveReader/", env!("CARGO_PKG_VERSION"), " (https://github.com/ouroborosity/ArchiveReader; magazine rack reader)");
 
 static MAGAZINE_QIDS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
     HashSet::from([

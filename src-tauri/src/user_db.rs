@@ -62,6 +62,7 @@ impl UserDb {
         let conn = Connection::open(&paths.user_db_path)?;
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
              PRAGMA busy_timeout = 10000;
 
              CREATE TABLE IF NOT EXISTS reading_progress (

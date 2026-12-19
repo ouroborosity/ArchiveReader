@@ -12,6 +12,7 @@ use std::path::PathBuf;
 #[serde(rename_all = "camelCase")]
 pub struct CatalogManifest {
     pub version: String,
+    pub schema_version: u32,
     pub built_at: i64,
     pub issue_count: i64,
     pub series_count: i64,
@@ -84,6 +85,7 @@ pub fn export_catalog_release(
 
     let manifest = CatalogManifest {
         version,
+        schema_version: archive_core::CATALOG_SCHEMA_VERSION,
         built_at: now,
         issue_count,
         series_count,
