@@ -24,6 +24,19 @@ function stripLeadingV(value) {
   return value.startsWith('v') ? value.slice(1) : value;
 }
 
+function semverToAndroidVersionCode(version) {
+  if (typeof version !== 'string' || !SEMVER_RE.test(version)) {
+    fail(`Cannot compute Android versionCode from invalid SemVer "${version}".`);
+  }
+  const [major, minor, patch] = version.split('.').map(Number);
+  if (minor >= 100 || patch >= 100) {
+    fail(
+      `Cannot compute monotonic Android versionCode from "${version}": minor and patch must each be < 100.`
+    );
+  }
+  return major * 10000 + minor * 100 + patch;
+}
+
 function readJson(filePath) {
   return JSON.parse(fs.readFileSync(filePath, 'utf8'));
 }
@@ -109,7 +122,25 @@ function checkVersions(expectedRaw) {
     process.exit(1);
   }
 
-  console.log(`Versions in sync: ${firstVersion}`);
+  const tauriConf = readJson(TAURI_CONF_PATH);
+  const expectedVersionCode = semverToAndroidVersionCode(firstVersion);
+  const actualVersionCode = tauriConf?.bundle?.android?.versionCode;
+  if (actualVersionCode === undefined || actualVersionCode === null) {
+    fail(
+      `Missing bundle.android.versionCode in src-tauri/tauri.conf.json (expected ${expectedVersionCode} for version ${firstVersion}).`
+    );
+  }
+  if (
+    typeof actualVersionCode !== 'number' ||
+    !Number.isInteger(actualVersionCode) ||
+    actualVersionCode !== expectedVersionCode
+  ) {
+    fail(
+      `Android versionCode mismatch in src-tauri/tauri.conf.json: expected ${expectedVersionCode} for version ${firstVersion}, got ${actualVersionCode}.`
+    );
+  }
+
+  console.log(`Versions in sync: ${firstVersion} (Android versionCode: ${expectedVersionCode})`);
   return firstVersion;
 }
 
@@ -129,7 +160,11 @@ function computeNextVersion(current, targetArg) {
   return explicit;
 }
 
-function updateJsonVersionFile(filePath, nextVersion, isLockfile = false) {
+function updateJsonVersionFile(
+  filePath,
+  nextVersion,
+  { isLockfile = false, syncAndroidVersionCode = false } = {}
+) {
   if (!fs.existsSync(filePath)) return false;
   const raw = fs.readFileSync(filePath, 'utf8');
   const eol = detectEol(raw);
@@ -137,6 +172,11 @@ function updateJsonVersionFile(filePath, nextVersion, isLockfile = false) {
   data.version = nextVersion;
   if (isLockfile && data.packages && data.packages['']) {
     data.packages[''].version = nextVersion;
+  }
+  if (syncAndroidVersionCode) {
+    if (!data.bundle || typeof data.bundle !== 'object') data.bundle = {};
+    if (!data.bundle.android || typeof data.bundle.android !== 'object') data.bundle.android = {};
+    data.bundle.android.versionCode = semverToAndroidVersionCode(nextVersion);
   }
   writeJson(filePath, data, eol);
   return true;
@@ -196,11 +236,17 @@ function main() {
 
   // Update JSON manifests and lockfiles
   const touched = ['Cargo.toml'];
-  if (updateJsonVersionFile(TAURI_CONF_PATH, next)) touched.push('src-tauri/tauri.conf.json');
+  if (updateJsonVersionFile(TAURI_CONF_PATH, next, { syncAndroidVersionCode: true })) {
+    touched.push('src-tauri/tauri.conf.json');
+  }
   if (updateJsonVersionFile(ROOT_PKG_PATH, next)) touched.push('package.json');
-  if (updateJsonVersionFile(ROOT_LOCK_PATH, next, true)) touched.push('package-lock.json');
+  if (updateJsonVersionFile(ROOT_LOCK_PATH, next, { isLockfile: true })) {
+    touched.push('package-lock.json');
+  }
   if (updateJsonVersionFile(CLIENT_PKG_PATH, next)) touched.push('client/package.json');
-  if (updateJsonVersionFile(CLIENT_LOCK_PATH, next, true)) touched.push('client/package-lock.json');
+  if (updateJsonVersionFile(CLIENT_LOCK_PATH, next, { isLockfile: true })) {
+    touched.push('client/package-lock.json');
+  }
 
   // Refresh Cargo.lock offline
   execFileSync('cargo', ['metadata', '--format-version', '1', '--offline'], {
