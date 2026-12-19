@@ -1,16 +1,29 @@
+# Dependencies & Builds
 node_modules/
 dist/
-data/
-/target
-/src-tauri/gen/android
+target/
+release-stage/
+release-assets/
+ArchiveReader-*.zip
 *.tsbuildinfo
+
+# Tauri & Android Generated
+/src-tauri/gen/android
+src-tauri/gen/schemas/
+
+# Android Signing & Packages
 *.keystore
 *.jks
 *.apk
-release-stage/
-ArchiveReader-*.zip
+*.aab
+
+# Local Data & Environment
+data/
 .env
 .env.local
+.env.*.local
+
+# OS & Logs
 .DS_Store
 Thumbs.db
 *.log
