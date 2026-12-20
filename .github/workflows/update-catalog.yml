@@ -20,6 +20,11 @@ on:
         required: false
         type: string
         default: '25'
+      unpack_concurrency:
+        description: Concurrent unpack workers (clamped 1-24)
+        required: false
+        type: string
+        default: '12'
 
 permissions:
   contents: read
@@ -59,16 +64,17 @@ jobs:
       - name: Sync catalog
         env:
           UNPACK_MAX_MINUTES: ${{ inputs.unpack_max_minutes || '25' }}
+          UNPACK_CONCURRENCY: ${{ inputs.unpack_concurrency || '12' }}
         run: |
           df -h / /tmp || true
           free -h || true
           if [ "${{ inputs.full_rebuild }}" = "true" ]; then
-            ./target/release/archive-builder sync --full --reset --max-minutes="${UNPACK_MAX_MINUTES}"
+            ./target/release/archive-builder sync --full --reset --max-minutes="${UNPACK_MAX_MINUTES}" --concurrency="${UNPACK_CONCURRENCY}"
           elif [ "${{ github.event_name }}" = "schedule" ] && [ "$(date -u +%-d)" -le 7 ]; then
             echo "Monthly scheduled prune run (first Sunday of the month): running full sync with --reset against seeded staging catalog."
-            ./target/release/archive-builder sync --full --reset --max-minutes="${UNPACK_MAX_MINUTES}"
+            ./target/release/archive-builder sync --full --reset --max-minutes="${UNPACK_MAX_MINUTES}" --concurrency="${UNPACK_CONCURRENCY}"
           else
-            ./target/release/archive-builder sync --max-minutes="${UNPACK_MAX_MINUTES}"
+            ./target/release/archive-builder sync --max-minutes="${UNPACK_MAX_MINUTES}" --concurrency="${UNPACK_CONCURRENCY}"
           fi
           df -h / /tmp || true
           free -h || true

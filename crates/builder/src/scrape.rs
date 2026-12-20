@@ -57,6 +57,7 @@ pub async fn run_scrape(
     reset_cursor: bool,
     pack_filter: Option<&str>,
     unpack_max_minutes: Option<u64>,
+    unpack_concurrency: Option<usize>,
 ) -> Result<(), String> {
     let sources: Vec<String> = if let Some(pack_id) = pack_filter {
         let pack = packs_cfg
@@ -289,6 +290,7 @@ pub async fn run_scrape(
             db,
             UnpackOptions {
                 max_minutes: unpack_max_minutes,
+                concurrency: unpack_concurrency,
                 ..Default::default()
             },
         )

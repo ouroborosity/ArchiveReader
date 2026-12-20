@@ -91,6 +91,10 @@ async fn main() {
                 .iter()
                 .find_map(|a| a.strip_prefix("--max-minutes="))
                 .and_then(|s| s.parse::<u64>().ok());
+            let concurrency = args
+                .iter()
+                .find_map(|a| a.strip_prefix("--concurrency="))
+                .and_then(|s| s.parse::<usize>().ok());
 
             let has_full = db
                 .get_sync_state("last_full_sync_date")
@@ -109,6 +113,7 @@ async fn main() {
                 reset_cursor,
                 pack_flag.as_deref(),
                 max_minutes,
+                concurrency,
             )
             .await
             {
@@ -123,6 +128,7 @@ async fn main() {
                 ScrapeMode::Backfill,
                 false,
                 pack_flag.as_deref(),
+                None,
                 None,
             )
             .await
