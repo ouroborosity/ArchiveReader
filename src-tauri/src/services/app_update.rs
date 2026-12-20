@@ -331,17 +331,27 @@ impl AppUpdateService {
         fs::create_dir_all(&extract_dir)
             .map_err(|e| InstallError::Failed(format!("Failed to create update staging dir: {e}")))?;
 
-        let mut res = client
+        let mut res = match client
             .get(&windows_zip_url)
             .header(USER_AGENT, user_agent())
+            .timeout(std::time::Duration::from_secs(180))
             .send()
             .await
-            .map_err(|e| InstallError::Failed(format!("Failed to download update package: {e}")))?;
+        {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = fs::remove_dir_all(&stage_dir);
+                return Err(InstallError::Failed(format!(
+                    "Failed to download update package: {e}"
+                )));
+            }
+        };
 
         if !res.status().is_success() {
+            let status = res.status().as_u16();
+            let _ = fs::remove_dir_all(&stage_dir);
             return Err(InstallError::Failed(format!(
-                "Update download failed with HTTP {}",
-                res.status().as_u16()
+                "Update download failed with HTTP {status}"
             )));
         }
 
@@ -488,6 +498,15 @@ fn find_extracted_file(root: &Path, filename: &str) -> Option<std::path::PathBuf
 }
 
 #[cfg(target_os = "windows")]
+fn escape_batch_value(value: &str) -> String {
+    value
+        .replace('\r', "")
+        .replace('\n', "")
+        .replace('"', "")
+        .replace('%', "%%")
+}
+
+#[cfg(target_os = "windows")]
 fn build_windows_updater_script(
     extracted_exe: &Path,
     target_exe: &Path,
@@ -495,15 +514,15 @@ fn build_windows_updater_script(
     target_loader: &Path,
     stage_dir: &Path,
 ) -> String {
-    let src_exe = extracted_exe.to_string_lossy();
-    let dst_exe = target_exe.to_string_lossy();
-    let stage = stage_dir.to_string_lossy();
+    let src_exe = escape_batch_value(&extracted_exe.to_string_lossy());
+    let dst_exe = escape_batch_value(&target_exe.to_string_lossy());
+    let stage = escape_batch_value(&stage_dir.to_string_lossy());
 
     let loader_line = if let Some(loader) = extracted_loader {
         format!(
             "copy /Y \"{}\" \"{}\" >nul 2>&1\r\n",
-            loader.to_string_lossy(),
-            target_loader.to_string_lossy()
+            escape_batch_value(&loader.to_string_lossy()),
+            escape_batch_value(&target_loader.to_string_lossy())
         )
     } else {
         String::new()

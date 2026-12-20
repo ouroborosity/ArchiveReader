@@ -625,23 +625,30 @@ impl UserDb {
         let now = now_ms();
         let mut conn = self.conn.lock().unwrap();
         if let Ok(tx) = conn.transaction() {
-            {
-                let mut ins = tx
-                    .prepare(
+            let ok = {
+                let prepared = (
+                    tx.prepare(
                         "INSERT INTO user_series_merges (source_series_id, target_series_id, created_at)
                          VALUES (?, ?, ?)
                          ON CONFLICT(source_series_id) DO UPDATE SET target_series_id = excluded.target_series_id",
-                    )
-                    .unwrap();
-                let mut repoint = tx
-                    .prepare("UPDATE user_series_merges SET target_series_id = ? WHERE target_series_id = ?")
-                    .unwrap();
-                for src in valid {
-                    let _ = ins.execute(params![src, target_series_id, now]);
-                    let _ = repoint.execute(params![target_series_id, src]);
+                    ),
+                    tx.prepare(
+                        "UPDATE user_series_merges SET target_series_id = ? WHERE target_series_id = ?",
+                    ),
+                );
+                if let (Ok(mut ins), Ok(mut repoint)) = prepared {
+                    for src in valid {
+                        let _ = ins.execute(params![src, target_series_id, now]);
+                        let _ = repoint.execute(params![target_series_id, src]);
+                    }
+                    true
+                } else {
+                    false
                 }
+            };
+            if ok {
+                let _ = tx.commit();
             }
-            let _ = tx.commit();
         };
     }
 }

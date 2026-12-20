@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ArrowLeft,
   Bookmark,
   BookOpen,
@@ -52,6 +53,15 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
   const [spreadLoading, setSpreadLoading] = useState(false);
   const [retryKey, setRetryKey] = useState(0);
   const [scrubPage, setScrubPage] = useState<number | null>(null);
+
+  const [failedPages, setFailedPages] = useState<Record<string, boolean>>({});
+  const [pageRetryNonce, setPageRetryNonce] = useState<Record<number, number>>({});
+  const pendingProgressRef = useRef<{
+    identifier: string;
+    currentPage: number;
+    totalPages: number;
+    bookmarks: number[];
+  } | null>(null);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -153,20 +163,44 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
     };
   }, [identifier, retryKey]);
 
-  // Save reading progress (debounced)
+  // Save reading progress (debounced) and flush on unmount
   useEffect(() => {
     if (!manifest) return;
+    pendingProgressRef.current = {
+      identifier,
+      currentPage,
+      totalPages: manifest.pageCount,
+      bookmarks,
+    };
     const timer = setTimeout(() => {
+      const payload = pendingProgressRef.current;
+      pendingProgressRef.current = null;
+      if (!payload) return;
       void api
-        .saveReaderProgress(identifier, {
-          currentPage,
-          totalPages: manifest.pageCount,
-          bookmarks,
+        .saveReaderProgress(payload.identifier, {
+          currentPage: payload.currentPage,
+          totalPages: payload.totalPages,
+          bookmarks: payload.bookmarks,
         })
         .catch(() => {});
     }, 500);
     return () => clearTimeout(timer);
   }, [identifier, currentPage, bookmarks, manifest]);
+
+  useEffect(() => {
+    return () => {
+      const payload = pendingProgressRef.current;
+      pendingProgressRef.current = null;
+      if (!payload) return;
+      void api
+        .saveReaderProgress(payload.identifier, {
+          currentPage: payload.currentPage,
+          totalPages: payload.totalPages,
+          bookmarks: payload.bookmarks,
+        })
+        .catch(() => {});
+    };
+  }, [identifier]);
 
   // Compute visible page indices for current view
   const visiblePages = useMemo(() => {
@@ -346,20 +380,35 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
     );
   }, [currentPage]);
 
+  useEffect(() => {
+    const onFullscreenChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
+  }, []);
+
   const toggleFullscreen = useCallback(() => {
     if (!document.fullscreenElement) {
       void containerRef.current?.requestFullscreen();
-      setIsFullscreen(true);
     } else {
       void document.exitFullscreen();
-      setIsFullscreen(false);
     }
   }, []);
 
   // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target;
+      if (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
+        (target instanceof HTMLElement && target.isContentEditable)
+      ) {
+        return;
+      }
       if (e.key === 'ArrowRight' || e.key === ' ') {
         e.preventDefault();
         goNext();
@@ -523,8 +572,11 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
       state.lastY = t.clientY;
 
       if (state.mode === 'pan' && zoom > 1.05) {
-        const nextPanX = state.startPanX + dx;
-        const nextPanY = state.startPanY + dy;
+        const rect = stageRef.current?.getBoundingClientRect();
+        const maxPanX = rect ? (rect.width * (zoom - 1)) / 2 : 600;
+        const maxPanY = rect ? (rect.height * (zoom - 1)) / 2 : 600;
+        const nextPanX = Math.max(-maxPanX, Math.min(maxPanX, state.startPanX + dx));
+        const nextPanY = Math.max(-maxPanY, Math.min(maxPanY, state.startPanY + dy));
         state.livePanX = nextPanX;
         state.livePanY = nextPanY;
         if (stageContentRef.current) {
@@ -885,14 +937,51 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
             ) : (
               displayedSpread.pages.map((pageIdx) => {
                 const pageMeta = manifest.pages[pageIdx];
+                const retryNonce = pageRetryNonce[pageIdx] ?? 0;
+                const pageKey = `${identifier}:${pageIdx}:${displayedSpread.width}:${retryNonce}`;
+                if (failedPages[pageKey]) {
+                  return (
+                    <div
+                      key={pageIdx}
+                      style={{
+                        aspectRatio: pageMeta ? `${pageMeta.width} / ${pageMeta.height}` : '3 / 4',
+                      }}
+                      className="flex h-full max-h-full flex-col items-center justify-center gap-3 rounded-sm border border-zinc-800 bg-zinc-900/90 px-6 text-center text-xs text-zinc-400 shadow-2xl shadow-black/80"
+                    >
+                      <AlertCircle className="h-6 w-6 text-amber-400" />
+                      <span>Page {pageIdx + 1} failed to load</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFailedPages((prev) => {
+                            const next = { ...prev };
+                            delete next[pageKey];
+                            return next;
+                          });
+                          setPageRetryNonce((prev) => ({
+                            ...prev,
+                            [pageIdx]: (prev[pageIdx] ?? 0) + 1,
+                          }));
+                        }}
+                        className="rounded-md bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-100 hover:bg-zinc-700"
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  );
+                }
+                const pageUrl = `/api/reader/${encodeURIComponent(identifier)}/page/${pageIdx}?w=${displayedSpread.width}${retryNonce > 0 ? `&r=${retryNonce}` : ''}`;
                 return (
                   <img
-                    key={pageIdx}
-                    src={`/api/reader/${encodeURIComponent(identifier)}/page/${pageIdx}?w=${displayedSpread.width}`}
+                    key={pageKey}
+                    src={pageUrl}
                     alt={`Page ${pageIdx + 1}`}
                     draggable={false}
                     style={{
                       aspectRatio: pageMeta ? `${pageMeta.width} / ${pageMeta.height}` : undefined,
+                    }}
+                    onError={() => {
+                      setFailedPages((prev) => ({ ...prev, [pageKey]: true }));
                     }}
                     onClick={() => {
                       if (Date.now() - lastTouchTimeRef.current < 500) return;
@@ -956,6 +1045,8 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
 
           <input
             type="range"
+            aria-label="Page scrubber"
+            aria-valuetext={`Page ${(scrubPage ?? currentPage) + 1} of ${manifest.pageCount}`}
             min={0}
             max={Math.max(0, manifest.pageCount - 1)}
             value={scrubPage ?? currentPage}

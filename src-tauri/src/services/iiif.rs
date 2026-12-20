@@ -1,7 +1,7 @@
 use crate::services::cache::{touch_cache_file, CacheKind, CacheManager};
 use crate::user_db::UserDb;
 use archive_core::paths::AppPaths;
-use archive_core::rate_limit::{fetch_with_retry, AsyncSemaphore, RetryOptions};
+use archive_core::rate_limit::{fetch_with_retry, fetch_with_retry_limited, AsyncSemaphore, RetryOptions};
 use regex::Regex;
 use reqwest::{redirect::Policy, Client};
 use serde::{Deserialize, Serialize};
@@ -995,21 +995,18 @@ impl IiifService {
                 ));
 
                 for url in urls {
-                    let res_opt = self
-                        .page_semaphore
-                        .run(|| {
-                            fetch_with_retry(
-                                &self.client,
-                                &url,
-                                |c, u| c.get(u).header("User-Agent", USER_AGENT),
-                                RetryOptions {
-                                    retries: 2,
-                                    timeout_ms: Some(30_000),
-                                    ..Default::default()
-                                },
-                            )
-                        })
-                        .await;
+                    let res_opt = fetch_with_retry_limited(
+                        &self.client,
+                        &url,
+                        |c, u| c.get(u).header("User-Agent", USER_AGENT),
+                        &self.page_semaphore,
+                        RetryOptions {
+                            retries: 2,
+                            timeout_ms: Some(30_000),
+                            ..Default::default()
+                        },
+                    )
+                    .await;
                     if let Ok(res) = res_opt {
                         if res.status().is_success() {
                             let ct = res
@@ -1065,25 +1062,29 @@ impl IiifService {
                     return Ok((Arc::new(bytes), "image/jpeg".to_string(), false));
                 }
 
+                let mut rate_limited = false;
                 if is_composite && !is_restricted {
                     if let Ok(sid) = build_sub_book_service_id(identifier, 0) {
                         let iiif_page0 = format!("{sid}/full/360,/0/default.jpg");
-                        let res_opt = self
-                            .cover_semaphore
-                            .run(|| {
-                                fetch_with_retry(
-                                    &self.client,
-                                    &iiif_page0,
-                                    |c, u| c.get(u).header("User-Agent", USER_AGENT),
-                                    RetryOptions {
-                                        retries: 2,
-                                        timeout_ms: Some(15_000),
-                                        ..Default::default()
-                                    },
-                                )
-                            })
-                            .await;
+                        let res_opt = fetch_with_retry_limited(
+                            &self.client,
+                            &iiif_page0,
+                            |c, u| c.get(u).header("User-Agent", USER_AGENT),
+                            &self.cover_semaphore,
+                            RetryOptions {
+                                retries: 1,
+                                base_delay_ms: 500,
+                                timeout_ms: Some(8_000),
+                                max_retry_wait_ms: Some(3_000),
+                            },
+                        )
+                        .await;
                         if let Ok(res) = res_opt {
+                            if res.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
+                                || res.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
+                            {
+                                rate_limited = true;
+                            }
                             if res.status().is_success() {
                                 let ct = res
                                     .headers()
@@ -1107,16 +1108,19 @@ impl IiifService {
                         }
                     }
 
-                    if let Ok((buf, ct)) = self
-                        .fetch_page_image(paths, user_db, cache, identifier, 0, 360)
-                        .await
-                    {
-                        let arc = Arc::new(buf);
-                        if cache.get_cache_settings(user_db).covers_limit_mb > 0 {
-                            Self::write_cached_file(cache_path.clone(), Arc::clone(&arc)).await;
-                            cache.maybe_prune_async(CacheKind::Covers, user_db, paths);
+                    if !rate_limited {
+                        if let Ok((buf, ct)) = self
+                            .fetch_page_image(paths, user_db, cache, identifier, 0, 360)
+                            .await
+                        {
+                            let arc = Arc::new(buf);
+                            if cache.get_cache_settings(user_db).covers_limit_mb > 0 {
+                                Self::write_cached_file(cache_path.clone(), Arc::clone(&arc))
+                                    .await;
+                                cache.maybe_prune_async(CacheKind::Covers, user_db, paths);
+                            }
+                            return Ok((arc, ct, false));
                         }
-                        return Ok((arc, ct, false));
                     }
                 }
 
@@ -1136,21 +1140,19 @@ impl IiifService {
                     "https://archive.org/services/img/{}",
                     urlencoding::encode(root_identifier)
                 );
-                let res = self
-                    .cover_semaphore
-                    .run(|| {
-                        fetch_with_retry(
-                            &self.client,
-                            &url,
-                            |c, u| c.get(u).header("User-Agent", USER_AGENT),
-                            RetryOptions {
-                                retries: 2,
-                                timeout_ms: Some(15_000),
-                                ..Default::default()
-                            },
-                        )
-                    })
-                    .await?;
+                let res = fetch_with_retry_limited(
+                    &self.client,
+                    &url,
+                    |c, u| c.get(u).header("User-Agent", USER_AGENT),
+                    &self.cover_semaphore,
+                    RetryOptions {
+                        retries: 1,
+                        base_delay_ms: 500,
+                        timeout_ms: Some(8_000),
+                        max_retry_wait_ms: Some(3_000),
+                    },
+                )
+                .await?;
 
                 if !res.status().is_success() {
                     return Err(format!("Cover unavailable (HTTP {})", res.status()));

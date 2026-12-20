@@ -32,6 +32,9 @@ jobs:
       - name: Install client dependencies
         run: npm --prefix client ci
 
+      - name: Verify version sync
+        run: node scripts/bump-version.mjs --check
+
       - name: Typecheck & build client
         run: |
           npm --prefix client run typecheck

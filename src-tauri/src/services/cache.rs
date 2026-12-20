@@ -145,13 +145,6 @@ impl CacheManager {
         );
     }
 
-    #[allow(dead_code)]
-    pub fn maybe_prune(&self, kind: CacheKind, user_db: &UserDb, paths: &AppPaths) {
-        if let Some((dir, max_bytes)) = self.next_prune_target(kind, user_db, paths) {
-            prune_dir_to_limit(&dir, max_bytes);
-        }
-    }
-
     pub fn maybe_prune_async(&self, kind: CacheKind, user_db: &UserDb, paths: &AppPaths) {
         if let Some((dir, max_bytes)) = self.next_prune_target(kind, user_db, paths) {
             tokio::task::spawn_blocking(move || {

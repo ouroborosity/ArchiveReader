@@ -49,19 +49,25 @@ export function ReadingHistoryModal({
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      document.body.style.overflow = prevOverflow;
+    };
   }, [open, onClose]);
 
   if (!open) return null;
 
   const handleRemove = async (identifier: string) => {
     setRemovingId(identifier);
+    setError(null);
     try {
       await api.removeReadingHistoryItem(identifier);
       setItems((prev) => prev.filter((item) => item.identifier !== identifier));
       onHistoryChanged();
-    } catch {
-      // ignore transient error
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to remove item from reading history.');
     } finally {
       setRemovingId(null);
     }
@@ -73,6 +79,9 @@ export function ReadingHistoryModal({
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Reading History"
         onClick={(e) => e.stopPropagation()}
         className="flex max-h-[85vh] w-full max-w-2xl flex-col rounded-2xl border border-zinc-800 bg-[#171a21] p-6 shadow-2xl"
       >

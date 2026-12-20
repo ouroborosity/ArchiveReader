@@ -16,13 +16,21 @@ type Route =
   | { name: 'series'; id: string; nameHint?: string }
   | { name: 'read'; identifier: string; magazineName?: string };
 
+function safeDecodeURIComponent(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 function parseLocation(): Route {
   const path = window.location.pathname;
   if (path.startsWith('/series/')) {
     const params = new URLSearchParams(window.location.search);
     return {
       name: 'series',
-      id: decodeURIComponent(path.slice('/series/'.length)),
+      id: safeDecodeURIComponent(path.slice('/series/'.length)),
       nameHint: params.get('name') ?? undefined,
     };
   }
@@ -30,7 +38,7 @@ function parseLocation(): Route {
     const params = new URLSearchParams(window.location.search);
     return {
       name: 'read',
-      identifier: decodeURIComponent(path.slice('/read/'.length)),
+      identifier: safeDecodeURIComponent(path.slice('/read/'.length)),
       magazineName: params.get('name') ?? undefined,
     };
   }

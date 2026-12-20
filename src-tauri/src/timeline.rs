@@ -617,7 +617,9 @@ fn build_calendar_timeline(
             let mut available_count = 0;
 
             for idx in 0..total_slots {
-                let jan1 = NaiveDate::from_ymd_opt(year as i32, 1, 1).unwrap();
+                let Some(jan1) = NaiveDate::from_ymd_opt(year as i32, 1, 1) else {
+                    continue;
+                };
                 let approx = jan1 + chrono::Duration::days((idx as i64) * (days_per_slot as i64));
                 let approx_month = approx.month() as i64;
                 let approx_day = approx.day();

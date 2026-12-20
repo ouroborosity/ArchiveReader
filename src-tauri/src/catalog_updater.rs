@@ -9,7 +9,6 @@ use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::Path;
-use std::time::Duration;
 use tokio::sync::Mutex;
 use url::Url;
 
@@ -211,7 +210,10 @@ impl CatalogUpdater {
                 fs::copy(&gz_source, &tmp_gz_path).map_err(|e| e.to_string())?;
             }
 
-            if !remote.sha256.is_empty() {
+            if remote.sha256.trim().is_empty() {
+                return Err("Catalog manifest is missing a SHA-256 checksum".to_string());
+            }
+            {
                 let mut hasher = Sha256::new();
                 let mut f = File::open(&tmp_gz_path).map_err(|e| e.to_string())?;
                 let mut buf = [0u8; 64 * 1024];
@@ -223,7 +225,7 @@ impl CatalogUpdater {
                     hasher.update(&buf[..n]);
                 }
                 let actual = hex::encode(hasher.finalize());
-                if actual != remote.sha256 {
+                if !actual.eq_ignore_ascii_case(remote.sha256.trim()) {
                     return Err("Catalog SHA-256 checksum mismatch".to_string());
                 }
             }
@@ -243,15 +245,34 @@ impl CatalogUpdater {
                 dst.flush().map_err(|e| e.to_string())?;
             }
 
+            validate_sqlite_catalog(&tmp_db_path)?;
+
+            let backup_db_path = paths.catalog_db_path.with_extension("db.bak");
+            let _ = fs::remove_file(&backup_db_path);
+
             catalog.close();
+            let had_existing = paths.catalog_db_path.exists();
+            if had_existing {
+                if let Err(e) = fs::rename(&paths.catalog_db_path, &backup_db_path) {
+                    catalog.reload();
+                    return Err(format!("Failed to back up current catalog before swap: {e}"));
+                }
+            }
+
+            if let Err(e) = fs::rename(&tmp_db_path, &paths.catalog_db_path) {
+                if had_existing {
+                    let _ = fs::rename(&backup_db_path, &paths.catalog_db_path);
+                }
+                catalog.reload();
+                return Err(format!("Failed to install updated catalog: {e}"));
+            }
+
+            // New catalog is safely in place; remove stale WAL/SHM and backup.
             for suffix in ["-wal", "-shm"] {
                 let p = format!("{}{}", paths.catalog_db_path.display(), suffix);
                 let _ = fs::remove_file(p);
             }
-            if paths.catalog_db_path.exists() {
-                let _ = fs::remove_file(&paths.catalog_db_path);
-            }
-            fs::rename(&tmp_db_path, &paths.catalog_db_path).map_err(|e| e.to_string())?;
+            let _ = fs::remove_file(&backup_db_path);
             catalog.reload();
 
             let info = catalog.get_catalog_info();
@@ -266,9 +287,27 @@ impl CatalogUpdater {
         let _ = fs::remove_file(&tmp_gz_path);
         let _ = fs::remove_file(&tmp_db_path);
 
-        let _ = Duration::from_secs(0);
         result
     }
+}
+
+fn validate_sqlite_catalog(path: &Path) -> Result<(), String> {
+    let conn = rusqlite::Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| format!("Downloaded catalog is not a valid SQLite database: {e}"))?;
+    let table_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('series', 'issues')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("Failed to validate downloaded catalog schema: {e}"))?;
+    if table_count != 2 {
+        return Err("Downloaded catalog is missing required tables (series/issues)".to_string());
+    }
+    Ok(())
 }
 
 fn is_http_url(s: &str) -> bool {

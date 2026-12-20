@@ -256,7 +256,8 @@ async fn series_guide(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> (StatusCode, Json<Value>) {
-    let Some(mut series) = state.catalog.get_series_by_id(&state.user_db, &id) else {
+    let resolved_id = state.user_db.resolve_merged_target_id(&id);
+    let Some(mut series) = state.catalog.get_series_by_id(&state.user_db, &resolved_id) else {
         return (
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "Series not found" })),
@@ -283,7 +284,7 @@ async fn series_guide(
             guide.wikidata_id.as_deref(),
             Some(&guide.facts),
         );
-        if let Some(updated) = state.catalog.get_series_by_id(&state.user_db, &id) {
+        if let Some(updated) = state.catalog.get_series_by_id(&state.user_db, &series.id) {
             series = updated;
         }
     }
@@ -306,19 +307,24 @@ async fn series_patch(
     Path(id): Path<String>,
     Json(body): Json<SeriesPatchBody>,
 ) -> (StatusCode, Json<Value>) {
-    if state.catalog.get_series_by_id(&state.user_db, &id).is_none() {
+    let resolved_id = state.user_db.resolve_merged_target_id(&id);
+    if state
+        .catalog
+        .get_series_by_id(&state.user_db, &resolved_id)
+        .is_none()
+    {
         return (
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "Series not found" })),
         );
     }
     state.user_db.save_user_series_settings(
-        &id,
+        &resolved_id,
         body.name.as_deref(),
         body.cadence.as_deref(),
         body.timeline_mode.as_deref(),
     );
-    let updated = state.catalog.get_series_by_id(&state.user_db, &id).unwrap();
+    let updated = state.catalog.get_series_by_id(&state.user_db, &resolved_id);
     (StatusCode::OK, Json(json!({ "series": updated })))
 }
 
@@ -326,7 +332,10 @@ async fn series_merge_candidates(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Json<Value> {
-    let candidates = state.catalog.find_merge_candidates(&state.user_db, &id);
+    let resolved_id = state.user_db.resolve_merged_target_id(&id);
+    let candidates = state
+        .catalog
+        .find_merge_candidates(&state.user_db, &resolved_id);
     Json(json!({ "candidates": candidates }))
 }
 
@@ -341,16 +350,26 @@ async fn series_merge(
     Path(id): Path<String>,
     Json(body): Json<MergeBody>,
 ) -> (StatusCode, Json<Value>) {
-    if state.catalog.get_series_by_id(&state.user_db, &id).is_none() {
+    let resolved_id = state.user_db.resolve_merged_target_id(&id);
+    if state
+        .catalog
+        .get_series_by_id(&state.user_db, &resolved_id)
+        .is_none()
+    {
         return (
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "Target series not found" })),
         );
     }
-    let source_ids = body.source_ids.unwrap_or_default();
+    let source_ids: Vec<String> = body
+        .source_ids
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|sid| sid != &resolved_id)
+        .collect();
     let count = source_ids.len();
-    state.user_db.save_user_series_merge(&id, &source_ids);
-    let updated = state.catalog.get_series_by_id(&state.user_db, &id);
+    state.user_db.save_user_series_merge(&resolved_id, &source_ids);
+    let updated = state.catalog.get_series_by_id(&state.user_db, &resolved_id);
     (
         StatusCode::OK,
         Json(json!({ "series": updated, "mergedCount": count })),
@@ -380,7 +399,8 @@ async fn series_wiki_put(
     Path(id): Path<String>,
     Json(body): Json<WikiPutBody>,
 ) -> (StatusCode, Json<Value>) {
-    let Some(series) = state.catalog.get_series_by_id(&state.user_db, &id) else {
+    let resolved_id = state.user_db.resolve_merged_target_id(&id);
+    let Some(series) = state.catalog.get_series_by_id(&state.user_db, &resolved_id) else {
         return (
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "Series not found" })),
@@ -388,10 +408,17 @@ async fn series_wiki_put(
     };
 
     if body.action == "unlink" {
-        state
-            .user_db
-            .save_user_series_wiki(&id, "unlinked", None, None, None, None, None, None);
-        let updated = state.catalog.get_series_by_id(&state.user_db, &id);
+        state.user_db.save_user_series_wiki(
+            &resolved_id,
+            "unlinked",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        let updated = state.catalog.get_series_by_id(&state.user_db, &resolved_id);
         return (StatusCode::OK, Json(json!({ "series": updated })));
     }
 
@@ -404,7 +431,7 @@ async fn series_wiki_put(
                 );
             };
             state.user_db.save_user_series_wiki(
-                &id,
+                &resolved_id,
                 "matched",
                 Some(&guide.title),
                 Some(&guide.summary),
@@ -413,7 +440,12 @@ async fn series_wiki_put(
                 guide.wikidata_id.as_deref(),
                 Some(&guide.facts),
             );
-            let updated = state.catalog.get_series_by_id(&state.user_db, &id).unwrap();
+            let Some(updated) = state.catalog.get_series_by_id(&state.user_db, &resolved_id) else {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({ "error": "Series not found" })),
+                );
+            };
             return (
                 StatusCode::OK,
                 Json(json!({ "series": series_with_wiki_facts(&updated) })),
@@ -431,7 +463,7 @@ async fn series_wiki_put(
     };
     let guide = fetch_magazine_guide(&state.http_client, &series.name, &ctx).await;
     state.user_db.save_user_series_wiki(
-        &id,
+        &resolved_id,
         "matched",
         Some(&guide.title),
         Some(&guide.summary),
@@ -440,7 +472,12 @@ async fn series_wiki_put(
         guide.wikidata_id.as_deref(),
         Some(&guide.facts),
     );
-    let updated = state.catalog.get_series_by_id(&state.user_db, &id).unwrap();
+    let Some(updated) = state.catalog.get_series_by_id(&state.user_db, &resolved_id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Series not found" })),
+        );
+    };
     (
         StatusCode::OK,
         Json(json!({ "series": series_with_wiki_facts(&updated) })),
@@ -452,23 +489,26 @@ async fn issue_patch(
     Path(identifier): Path<String>,
     Json(patch_val): Json<Value>,
 ) -> (StatusCode, Json<Value>) {
-    let Some(existing) = state.catalog.get_issue_by_id(&identifier) else {
+    let Some(_existing) = state.catalog.get_issue_by_id(&state.user_db, &identifier) else {
         return (
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "Issue not found" })),
         );
     };
 
-    let patch: IssueOverridePatch = serde_json::from_value(patch_val.clone()).unwrap_or_default();
+    let patch: IssueOverridePatch = match serde_json::from_value(patch_val) {
+        Ok(p) => p,
+        Err(err) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": format!("Invalid issue patch payload: {err}") })),
+            );
+        }
+    };
     state.user_db.save_user_issue_override(&identifier, &patch);
 
-    let mut merged = serde_json::to_value(&existing).unwrap_or(json!({}));
-    if let (Value::Object(ref mut base), Value::Object(ovr)) = (&mut merged, patch_val) {
-        for (k, v) in ovr {
-            base.insert(k, v);
-        }
-    }
-    (StatusCode::OK, Json(json!({ "issue": merged })))
+    let updated = state.catalog.get_issue_by_id(&state.user_db, &identifier);
+    (StatusCode::OK, Json(json!({ "issue": updated })))
 }
 
 async fn settings_get(State(state): State<AppState>) -> Json<Value> {
@@ -683,21 +723,37 @@ async fn reading_recent(
         state.user_db.get_recent_reading_rows(Some(limit))
     };
 
+    let issue_ids: Vec<String> = rows.iter().map(|r| r.identifier.clone()).collect();
+    let issues_map = state.catalog.get_issues_by_ids(&state.user_db, &issue_ids);
+
+    let mut needed_series_ids: Vec<String> = Vec::new();
+    let mut resolved_series_by_issue: HashMap<String, String> = HashMap::new();
+    for iss in issues_map.values() {
+        let resolved = state.user_db.resolve_merged_target_id(&iss.series_id);
+        needed_series_ids.push(resolved.clone());
+        if resolved != iss.series_id {
+            needed_series_ids.push(iss.series_id.clone());
+        }
+        resolved_series_by_issue.insert(iss.identifier.clone(), resolved);
+    }
+    needed_series_ids.sort();
+    needed_series_ids.dedup();
+    let series_map = state
+        .catalog
+        .get_series_by_ids(&state.user_db, &needed_series_ids);
+
     let recent: Vec<Value> = rows
         .into_iter()
         .filter_map(|r| {
-            let iss = state.catalog.get_issue_by_id(&r.identifier)?;
-            let resolved_series_id = state.user_db.resolve_merged_target_id(&iss.series_id);
-            let ser = state
-                .catalog
-                .get_series_by_id(&state.user_db, &resolved_series_id)
-                .or_else(|| {
-                    (resolved_series_id != iss.series_id)
-                        .then(|| state.catalog.get_series_by_id(&state.user_db, &iss.series_id))
-                        .flatten()
-                });
+            let iss = issues_map.get(&r.identifier)?;
+            let resolved_series_id = resolved_series_by_issue
+                .get(&r.identifier)
+                .cloned()
+                .unwrap_or_else(|| iss.series_id.clone());
+            let ser = series_map
+                .get(&resolved_series_id)
+                .or_else(|| series_map.get(&iss.series_id));
             let effective_series_id = ser
-                .as_ref()
                 .map(|s| s.id.clone())
                 .unwrap_or(resolved_series_id);
             Some(json!({
@@ -708,7 +764,7 @@ async fn reading_recent(
                 "last_read_at": r.last_read_at,
                 "title": iss.title,
                 "series_id": effective_series_id,
-                "series_name": ser.map(|s| s.name).unwrap_or_else(|| effective_series_id.clone()),
+                "series_name": ser.map(|s| s.name.clone()).unwrap_or_else(|| effective_series_id.clone()),
                 "pub_year": iss.pub_year,
                 "pub_month": iss.pub_month,
             }))
@@ -741,7 +797,7 @@ async fn reader_manifest(
     State(state): State<AppState>,
     Path(identifier): Path<String>,
 ) -> (StatusCode, Json<Value>) {
-    let issue = state.catalog.get_issue_by_id(&identifier);
+    let issue = state.catalog.get_issue_by_id(&state.user_db, &identifier);
     if issue.as_ref().is_some_and(|i| i.access_restricted == 1) {
         return (
             StatusCode::FORBIDDEN,
@@ -809,7 +865,7 @@ async fn reader_page(
     }
     if state
         .catalog
-        .get_issue_by_id(&identifier)
+        .get_issue_by_id(&state.user_db, &identifier)
         .is_some_and(|i| i.access_restricted == 1)
     {
         return (
@@ -894,7 +950,7 @@ async fn cover_image(
 ) -> Response {
     let is_restricted = state
         .catalog
-        .get_issue_by_id(&identifier)
+        .get_issue_by_id(&state.user_db, &identifier)
         .is_some_and(|i| i.access_restricted == 1);
     match state
         .iiif

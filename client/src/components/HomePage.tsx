@@ -20,6 +20,7 @@ import {
   type SearchFilters,
   type Series,
 } from '../api';
+import { CoverImage } from './CoverImage';
 import { ReadingHistoryModal } from './ReadingHistoryModal';
 
 interface HomePageProps {
@@ -58,6 +59,8 @@ export function HomePage({
   const [sort, setSort] = useState<'popular' | 'issues' | 'name' | 'year'>('popular');
   const [loading, setLoading] = useState(true);
   const [hasLoaded, setHasLoaded] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [retryCount, setRetryCount] = useState(0);
 
   const [filters, setFilters] = useState<SearchFilters>({});
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
@@ -103,6 +106,7 @@ export function HomePage({
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
+    setLoadError(null);
     const timer = setTimeout(
       () => {
         api
@@ -110,6 +114,13 @@ export function HomePage({
           .then((sRes) => {
             if (cancelled) return;
             setSeriesList(sRes.series);
+            setHasLoaded(true);
+          })
+          .catch((err) => {
+            if (cancelled) return;
+            setLoadError(
+              err instanceof Error ? err.message : 'Failed to load magazines from catalog.'
+            );
             setHasLoaded(true);
           })
           .finally(() => {
@@ -123,7 +134,7 @@ export function HomePage({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [searchQuery, sort, filters, refreshTrigger]);
+  }, [searchQuery, sort, filters, refreshTrigger, retryCount]);
 
   const filterBar = (
     <div className="space-y-2">
@@ -263,7 +274,7 @@ export function HomePage({
   );
 
   return (
-    <main className="safe-bottom mx-auto max-w-7xl px-4 py-8 sm:px-6 space-y-10">
+    <main className="safe-bottom safe-x mx-auto max-w-7xl px-4 py-8 sm:px-6 space-y-10">
       {/* Continue Reading */}
       {!searchQuery.trim() && recent.length > 0 && !hasActiveFilters && (
         <section>
@@ -297,13 +308,14 @@ export function HomePage({
                     onClick={() => onOpenReader(item.identifier, item.series_name || item.title)}
                     className="flex min-w-0 flex-1 items-center gap-3.5 p-3 pr-8 text-left"
                   >
-                    <img
-                      src={coverUrl(item.identifier)}
-                      alt={item.title}
-                      className="h-20 w-14 shrink-0 rounded-md bg-zinc-900 object-cover ring-1 ring-zinc-800"
-                      loading="lazy"
-                      decoding="async"
-                    />
+                    <div className="h-20 w-14 shrink-0 overflow-hidden rounded-md bg-zinc-900 ring-1 ring-zinc-800">
+                      <CoverImage
+                        src={coverUrl(item.identifier)}
+                        alt={item.title}
+                        className="h-full w-full object-cover"
+                        iconClassName="h-5 w-5 text-zinc-700"
+                      />
+                    </div>
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-xs font-medium text-amber-400">
                         {item.series_name}
@@ -405,10 +417,32 @@ export function HomePage({
 
         {filterBar}
 
-        {!hasLoaded && loading ? (
+        {loadError ? (
+          <div className="rounded-2xl border border-red-500/30 bg-red-500/10 p-8 text-center">
+            <h3 className="text-base font-medium text-red-200">Unable to load magazines</h3>
+            <p className="mx-auto mt-1 max-w-md text-xs text-red-300/90">{loadError}</p>
+            <button
+              type="button"
+              onClick={() => setRetryCount((c) => c + 1)}
+              className="mt-4 rounded-lg bg-zinc-800 px-4 py-1.5 text-xs font-medium text-zinc-100 hover:bg-zinc-700"
+            >
+              Retry
+            </button>
+          </div>
+        ) : !hasLoaded && loading ? (
           <div className="flex items-center justify-center py-20 text-sm text-zinc-400">
             <Loader2 className="mr-2.5 h-5 w-5 animate-spin text-amber-400" />
             Searching catalog...
+          </div>
+        ) : catalogStatus && !catalogStatus.available ? (
+          <div className="rounded-2xl border border-dashed border-amber-500/30 bg-amber-500/5 p-12 text-center">
+            <BookMarked className="mx-auto h-10 w-10 text-amber-400/80" />
+            <h3 className="mt-3 text-base font-medium text-zinc-100">
+              No catalog downloaded yet
+            </h3>
+            <p className="mx-auto mt-1 max-w-md text-xs text-zinc-400">
+              Open <strong className="text-zinc-200">Settings → Catalog</strong> to check for and download the latest magazine catalog snapshot.
+            </p>
           </div>
         ) : seriesList.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-zinc-800 bg-zinc-900/30 p-12 text-center">
@@ -434,12 +468,11 @@ export function HomePage({
               >
                 <div className="relative aspect-[3/4] w-full overflow-hidden bg-zinc-900">
                   {s.cover_identifier ? (
-                    <img
+                    <CoverImage
                       src={coverUrl(s.cover_identifier)}
                       alt={s.name}
                       className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
-                      loading="lazy"
-                      decoding="async"
+                      iconClassName="h-10 w-10 text-zinc-700"
                     />
                   ) : (
                     <div className="flex h-full w-full items-center justify-center text-zinc-700">

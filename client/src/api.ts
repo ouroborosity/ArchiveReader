@@ -288,12 +288,25 @@ async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
       ...(init?.headers ?? {}),
     },
   });
-  const data = (await res.json()) as Record<string, unknown>;
+  const text = await res.text();
+  let data: Record<string, unknown> = {};
+  if (text) {
+    try {
+      const parsed = JSON.parse(text) as unknown;
+      if (parsed && typeof parsed === 'object') {
+        data = parsed as Record<string, unknown>;
+      }
+    } catch {
+      if (res.ok) {
+        throw new ApiError('Invalid JSON response from server', res.status, {});
+      }
+    }
+  }
   if (!res.ok) {
     const message =
       typeof data.error === 'string' && data.error.trim()
         ? data.error
-        : `HTTP ${res.status}`;
+        : text.trim().slice(0, 140) || `HTTP ${res.status}`;
     throw new ApiError(message, res.status, data);
   }
   return data as T;

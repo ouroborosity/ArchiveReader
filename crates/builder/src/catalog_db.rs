@@ -593,8 +593,7 @@ impl CatalogDb {
 
     pub fn compact_database(&self) -> rusqlite::Result<(u64, u64, u64)> {
         self.conn.execute_batch(
-            "UPDATE issues SET collections_json = '[]' WHERE LENGTH(collections_json) > 2;
-             DROP INDEX IF EXISTS idx_issues_series;
+            "DROP INDEX IF EXISTS idx_issues_series;
              INSERT INTO series_fts(series_fts) VALUES('optimize');
              VACUUM;
              PRAGMA wal_checkpoint(TRUNCATE);",

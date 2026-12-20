@@ -360,6 +360,9 @@ export function SettingsModal({
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Settings"
         onClick={(e) => e.stopPropagation()}
         className="max-h-[85vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-zinc-800 bg-[#171a21] p-6 shadow-2xl"
       >
@@ -375,6 +378,7 @@ export function SettingsModal({
           </div>
           <button
             onClick={onClose}
+            aria-label="Close settings"
             className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
           >
             <X className="h-4 w-4" />

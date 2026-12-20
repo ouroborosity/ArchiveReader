@@ -1,5 +1,5 @@
 use crate::featured::FEATURED_MAGAZINES;
-use crate::user_db::UserDb;
+use crate::user_db::{UserDb, UserIssueOverrideRow};
 use archive_core::language::normalize_language;
 use archive_core::paths::AppPaths;
 use archive_core::types::{IssueRow, SeriesRow};
@@ -239,25 +239,39 @@ impl CatalogReader {
         all_ids.push(series_id.to_string());
         all_ids.extend(merged_sources);
 
-        let placeholders = vec!["?"; all_ids.len()].join(", ");
-        let sql = format!(
-            "SELECT {ISSUE_COLS} FROM issues
-             WHERE series_id IN ({placeholders})
-             ORDER BY COALESCE(pub_year, 9999) ASC, COALESCE(pub_month, 99) ASC, COALESCE(issue_number, 999999) ASC, downloads DESC"
-        );
-
-        let rows: Vec<IssueRow> = self
+        let mut rows: Vec<IssueRow> = self
             .with_conn(|db| {
-                let mut stmt = match db.prepare(&sql) {
-                    Ok(s) => s,
-                    Err(_) => return Vec::new(),
-                };
-                let params: Vec<Value> = all_ids.into_iter().map(Value::from).collect();
-                stmt.query_map(params_from_iter(params), row_to_issue)
-                    .map(|iter| iter.filter_map(Result::ok).collect())
-                    .unwrap_or_default()
+                let mut collected = Vec::new();
+                for chunk in all_ids.chunks(500) {
+                    let placeholders = vec!["?"; chunk.len()].join(", ");
+                    let sql = format!(
+                        "SELECT {ISSUE_COLS} FROM issues WHERE series_id IN ({placeholders})"
+                    );
+                    let mut stmt = match db.prepare(&sql) {
+                        Ok(s) => s,
+                        Err(_) => continue,
+                    };
+                    let params: Vec<Value> = chunk.iter().cloned().map(Value::from).collect();
+                    if let Ok(iter) = stmt.query_map(params_from_iter(params), row_to_issue) {
+                        collected.extend(iter.filter_map(Result::ok));
+                    };
+                }
+                collected
             })
             .unwrap_or_default();
+
+        rows.sort_by(|a, b| {
+            a.pub_year
+                .unwrap_or(9999)
+                .cmp(&b.pub_year.unwrap_or(9999))
+                .then_with(|| a.pub_month.unwrap_or(99).cmp(&b.pub_month.unwrap_or(99)))
+                .then_with(|| {
+                    a.issue_number
+                        .unwrap_or(999_999)
+                        .cmp(&b.issue_number.unwrap_or(999_999))
+                })
+                .then_with(|| b.downloads.cmp(&a.downloads))
+        });
 
         let idents: Vec<String> = rows.iter().map(|r| r.identifier.clone()).collect();
         let overrides = user_db.get_user_issue_overrides_map(&idents);
@@ -265,45 +279,108 @@ impl CatalogReader {
         rows.into_iter()
             .map(|mut r| {
                 if let Some(ov) = overrides.get(&r.identifier) {
-                    if ov.pub_year.is_some() {
-                        r.pub_year = ov.pub_year;
-                    }
-                    if ov.pub_month.is_some() {
-                        r.pub_month = ov.pub_month;
-                    }
-                    if ov.pub_month_end.is_some() {
-                        r.pub_month_end = ov.pub_month_end;
-                    }
-                    if ov.volume.is_some() {
-                        r.volume = ov.volume;
-                    }
-                    if ov.issue_number.is_some() {
-                        r.issue_number = ov.issue_number;
-                    }
-                    if let Some(sp) = ov.is_special {
-                        r.is_special = sp;
-                    }
-                    if ov.special_label.is_some() {
-                        r.special_label = ov.special_label.clone();
-                    }
+                    apply_issue_override(&mut r, ov);
                 }
                 r
             })
             .collect()
     }
 
-    pub fn get_issue_by_id(&self, identifier: &str) -> Option<IssueRow> {
-        self.with_conn(|db| {
-            db.query_row(
-                &format!("SELECT {ISSUE_COLS} FROM issues WHERE identifier = ?"),
-                [identifier],
-                row_to_issue,
-            )
-            .optional()
-            .ok()
-            .flatten()
-        })
-        .flatten()
+    pub fn get_issue_by_id(&self, user_db: &UserDb, identifier: &str) -> Option<IssueRow> {
+        let mut row = self
+            .with_conn(|db| {
+                db.query_row(
+                    &format!("SELECT {ISSUE_COLS} FROM issues WHERE identifier = ?"),
+                    [identifier],
+                    row_to_issue,
+                )
+                .optional()
+                .ok()
+                .flatten()
+            })
+            .flatten()?;
+        let overrides = user_db.get_user_issue_overrides_map(&[identifier.to_string()]);
+        if let Some(ov) = overrides.get(&row.identifier) {
+            apply_issue_override(&mut row, ov);
+        }
+        Some(row)
+    }
+
+    pub fn get_issues_by_ids(
+        &self,
+        user_db: &UserDb,
+        identifiers: &[String],
+    ) -> HashMap<String, IssueRow> {
+        if identifiers.is_empty() {
+            return HashMap::new();
+        }
+        let mut map: HashMap<String, IssueRow> = self
+            .with_conn(|db| {
+                let mut collected = HashMap::new();
+                for chunk in identifiers.chunks(500) {
+                    let placeholders = vec!["?"; chunk.len()].join(", ");
+                    let sql = format!(
+                        "SELECT {ISSUE_COLS} FROM issues WHERE identifier IN ({placeholders})"
+                    );
+                    let mut stmt = match db.prepare(&sql) {
+                        Ok(s) => s,
+                        Err(_) => continue,
+                    };
+                    let params: Vec<Value> = chunk.iter().cloned().map(Value::from).collect();
+                    if let Ok(iter) = stmt.query_map(params_from_iter(params), row_to_issue) {
+                        for row in iter.filter_map(Result::ok) {
+                            collected.insert(row.identifier.clone(), row);
+                        }
+                    };
+                }
+                collected
+            })
+            .unwrap_or_default();
+
+        let idents: Vec<String> = map.keys().cloned().collect();
+        let overrides = user_db.get_user_issue_overrides_map(&idents);
+        for (id, ov) in overrides {
+            if let Some(row) = map.get_mut(&id) {
+                apply_issue_override(row, &ov);
+            }
+        }
+        map
+    }
+
+    pub fn get_series_by_ids(
+        &self,
+        user_db: &UserDb,
+        ids: &[String],
+    ) -> HashMap<String, SeriesRow> {
+        if ids.is_empty() {
+            return HashMap::new();
+        }
+        let rows: Vec<SeriesRow> = self
+            .with_conn(|db| {
+                let mut collected = Vec::new();
+                for chunk in ids.chunks(500) {
+                    let placeholders = vec!["?"; chunk.len()].join(", ");
+                    let sql =
+                        format!("SELECT {SERIES_COLS} FROM series WHERE id IN ({placeholders})");
+                    let mut stmt = match db.prepare(&sql) {
+                        Ok(s) => s,
+                        Err(_) => continue,
+                    };
+                    let params: Vec<Value> = chunk.iter().cloned().map(Value::from).collect();
+                    if let Ok(iter) = stmt.query_map(params_from_iter(params), row_to_series) {
+                        collected.extend(iter.filter_map(Result::ok));
+                    };
+                }
+                collected
+            })
+            .unwrap_or_default();
+
+        rows.into_iter()
+            .map(|r| {
+                let id = r.id.clone();
+                (id, self.overlay_series_pref(user_db, r))
+            })
+            .collect()
     }
 
     fn get_language_reverse_map(&self, db: &Connection) -> HashMap<String, Vec<String>> {
@@ -731,4 +808,28 @@ fn row_to_issue(r: &rusqlite::Row<'_>) -> rusqlite::Result<IssueRow> {
         user_override: r.get(16)?,
         created_at: r.get(17)?,
     })
+}
+
+fn apply_issue_override(r: &mut IssueRow, ov: &UserIssueOverrideRow) {
+    if ov.pub_year.is_some() {
+        r.pub_year = ov.pub_year;
+    }
+    if ov.pub_month.is_some() {
+        r.pub_month = ov.pub_month;
+    }
+    if ov.pub_month_end.is_some() {
+        r.pub_month_end = ov.pub_month_end;
+    }
+    if ov.volume.is_some() {
+        r.volume = ov.volume;
+    }
+    if ov.issue_number.is_some() {
+        r.issue_number = ov.issue_number;
+    }
+    if let Some(sp) = ov.is_special {
+        r.is_special = sp;
+    }
+    if ov.special_label.is_some() {
+        r.special_label = ov.special_label.clone();
+    }
 }

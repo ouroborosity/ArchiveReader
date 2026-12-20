@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -29,6 +29,8 @@ import {
   type SeriesTimeline,
   type TimelineMode,
 } from '../api';
+
+import { CoverImage } from './CoverImage';
 
 interface SeriesPageProps {
   seriesId: string;
@@ -75,11 +77,15 @@ export function SeriesPage({ seriesId, nameHint, onBack, onOpenReader }: SeriesP
   const [editIssueNum, setEditIssueNum] = useState('');
   const [editSpecial, setEditSpecial] = useState(false);
 
+  const loadRequestIdRef = useRef(0);
+
   const loadDetail = async () => {
+    const reqId = ++loadRequestIdRef.current;
     setLoading(true);
     setError(null);
     try {
       const res = await api.getSeriesDetail(seriesId, hideRestricted, nameHint);
+      if (reqId !== loadRequestIdRef.current) return;
       setSeries(res.series);
       setTimeline(res.timeline);
       setProgressMap(res.progressMap);
@@ -87,25 +93,37 @@ export function SeriesPage({ seriesId, nameHint, onBack, onOpenReader }: SeriesP
         setLoadingGuide(true);
         api
           .getSeriesGuide(res.series.id)
-          .then((g) => setSeries(g.series))
+          .then((g) => {
+            if (reqId === loadRequestIdRef.current) setSeries(g.series);
+          })
           .catch(() => {})
-          .finally(() => setLoadingGuide(false));
+          .finally(() => {
+            if (reqId === loadRequestIdRef.current) setLoadingGuide(false);
+          });
       } else {
         setLoadingGuide(false);
       }
       api
         .getMergeCandidates(res.series.id)
-        .then((m) => setMergeCandidates(m.candidates))
-        .catch(() => setMergeCandidates([]));
+        .then((m) => {
+          if (reqId === loadRequestIdRef.current) setMergeCandidates(m.candidates);
+        })
+        .catch(() => {
+          if (reqId === loadRequestIdRef.current) setMergeCandidates([]);
+        });
     } catch (err) {
+      if (reqId !== loadRequestIdRef.current) return;
       setError(err instanceof Error ? err.message : 'Failed to load magazine');
     } finally {
-      setLoading(false);
+      if (reqId === loadRequestIdRef.current) setLoading(false);
     }
   };
 
   useEffect(() => {
     void loadDetail();
+    return () => {
+      loadRequestIdRef.current += 1;
+    };
   }, [seriesId, nameHint, hideRestricted]);
 
   useEffect(() => {
@@ -220,7 +238,7 @@ export function SeriesPage({ seriesId, nameHint, onBack, onOpenReader }: SeriesP
       : null;
 
   return (
-    <main className="safe-bottom mx-auto max-w-7xl px-4 py-6 sm:px-6 space-y-8">
+    <main className="safe-bottom safe-x mx-auto max-w-7xl px-4 py-6 sm:px-6 space-y-8">
       {/* Top Breadcrumb */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <button
@@ -238,16 +256,18 @@ export function SeriesPage({ seriesId, nameHint, onBack, onOpenReader }: SeriesP
           {/* Cover / Thumbnail */}
           <div className="shrink-0">
             {series.cover_identifier || series.wiki_thumbnail ? (
-              <img
-                src={
-                  series.cover_identifier
-                    ? coverUrl(series.cover_identifier)
-                    : series.wiki_thumbnail!
-                }
-                alt={series.name}
-                decoding="async"
-                className="h-52 w-38 rounded-xl bg-zinc-900 object-cover shadow-lg ring-1 ring-zinc-700/60"
-              />
+              <div className="h-52 w-38 overflow-hidden rounded-xl bg-zinc-900 shadow-lg ring-1 ring-zinc-700/60">
+                <CoverImage
+                  src={
+                    series.cover_identifier
+                      ? coverUrl(series.cover_identifier)
+                      : series.wiki_thumbnail!
+                  }
+                  alt={series.name}
+                  className="h-full w-full object-cover"
+                  iconClassName="h-10 w-10 text-zinc-700"
+                />
+              </div>
             ) : (
               <div className="flex h-52 w-38 items-center justify-center rounded-xl bg-zinc-900 text-zinc-700 ring-1 ring-zinc-800">
                 <BookOpen className="h-10 w-10" />
@@ -473,13 +493,14 @@ export function SeriesPage({ seriesId, nameHint, onBack, onOpenReader }: SeriesP
                         className="rounded border-zinc-700 bg-zinc-900 accent-amber-500"
                       />
                       {cand.cover_identifier && (
-                        <img
-                          src={coverUrl(cand.cover_identifier)}
-                          alt={cand.name}
-                          className="h-12 w-9 shrink-0 rounded bg-zinc-900 object-cover"
-                          loading="lazy"
-                          decoding="async"
-                        />
+                        <div className="h-12 w-9 shrink-0 overflow-hidden rounded bg-zinc-900">
+                          <CoverImage
+                            src={coverUrl(cand.cover_identifier)}
+                            alt={cand.name}
+                            className="h-full w-full object-cover"
+                            iconClassName="h-4 w-4 text-zinc-700"
+                          />
+                        </div>
                       )}
                       <div className="min-w-0 flex-1">
                         <div className="truncate text-xs font-medium text-zinc-200">{cand.name}</div>
@@ -1131,12 +1152,11 @@ function IssueCard({
         onClick={() => onOpenReader(issue.identifier)}
         className="relative aspect-[3/4] w-full overflow-hidden bg-zinc-900 text-left"
       >
-        <img
+        <CoverImage
           src={coverUrl(issue.identifier)}
           alt={issue.title}
           className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
-          loading="lazy"
-          decoding="async"
+          iconClassName="h-8 w-8 text-zinc-700"
         />
 
         {/* Top badges */}
