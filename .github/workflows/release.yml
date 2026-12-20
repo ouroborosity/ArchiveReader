@@ -241,9 +241,12 @@ jobs:
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          RAW_APK=$(find src-tauri/gen/android/app/build/outputs/apk -path "*/release/*-unsigned.apk" | head -n 1)
-          if [ -z "$RAW_APK" ]; then
-            RAW_APK=$(find src-tauri/gen/android/app/build/outputs/apk -path "*/release/*.apk" | head -n 1)
+          mapfile -t UNSIGNED_APKS < <(find src-tauri/gen/android/app/build/outputs/apk -type f -path "*/release/*-unsigned.apk" | sort)
+          if [ "${#UNSIGNED_APKS[@]}" -gt 0 ]; then
+            RAW_APK="${UNSIGNED_APKS[0]}"
+          else
+            mapfile -t RELEASE_APKS < <(find src-tauri/gen/android/app/build/outputs/apk -type f -path "*/release/*.apk" | sort)
+            RAW_APK="${RELEASE_APKS[0]:-}"
           fi
           if [ -z "$RAW_APK" ]; then
             echo "No release APK found in build outputs"

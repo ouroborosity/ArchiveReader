@@ -14,7 +14,6 @@ import {
   Layers,
   Loader2,
   Lock,
-  Merge,
   Search,
   Sparkles,
   Unlink,
@@ -53,12 +52,6 @@ export function SeriesPage({ seriesId, nameHint, onBack, onOpenReader }: SeriesP
   const [hideRestricted, setHideRestricted] = useState(false);
   const [loadingGuide, setLoadingGuide] = useState(false);
   const [unmatchedOpen, setUnmatchedOpen] = useState(false);
-
-  // Merge split titles state
-  const [mergeCandidates, setMergeCandidates] = useState<Series[]>([]);
-  const [mergeOpen, setMergeOpen] = useState(false);
-  const [selectedMergeIds, setSelectedMergeIds] = useState<string[]>([]);
-  const [merging, setMerging] = useState(false);
 
   // Wiki guide modal state
   const [wikiModalOpen, setWikiModalOpen] = useState(false);
@@ -103,14 +96,6 @@ export function SeriesPage({ seriesId, nameHint, onBack, onOpenReader }: SeriesP
       } else {
         setLoadingGuide(false);
       }
-      api
-        .getMergeCandidates(res.series.id)
-        .then((m) => {
-          if (reqId === loadRequestIdRef.current) setMergeCandidates(m.candidates);
-        })
-        .catch(() => {
-          if (reqId === loadRequestIdRef.current) setMergeCandidates([]);
-        });
     } catch (err) {
       if (reqId !== loadRequestIdRef.current) return;
       setError(err instanceof Error ? err.message : 'Failed to load magazine');
@@ -168,19 +153,6 @@ export function SeriesPage({ seriesId, nameHint, onBack, onOpenReader }: SeriesP
     await api.updateSeriesWiki(series.id, { action: 'unlink' });
     setWikiModalOpen(false);
     await loadDetail();
-  };
-
-  const handleMergeSelected = async () => {
-    if (!series || selectedMergeIds.length === 0) return;
-    setMerging(true);
-    try {
-      await api.mergeSeries(series.id, selectedMergeIds);
-      setSelectedMergeIds([]);
-      setMergeOpen(false);
-      await loadDetail();
-    } finally {
-      setMerging(false);
-    }
   };
 
   const openIssueEditor = (issue: Issue) => {
@@ -444,94 +416,6 @@ export function SeriesPage({ seriesId, nameHint, onBack, onOpenReader }: SeriesP
           </div>
         )}
       </section>
-
-      {/* Possible Split Titles (1-Click Merge) */}
-      {mergeCandidates.length > 0 && (
-        <section className="rounded-xl border border-zinc-800/80 bg-[#171a21]/60">
-          <button
-            onClick={() => setMergeOpen((v) => !v)}
-            className="flex w-full items-center justify-between px-4 py-2.5 text-left text-xs font-medium text-zinc-300 hover:text-white"
-          >
-            <span className="flex items-center gap-2">
-              <Merge className="h-3.5 w-3.5 text-amber-400" />
-              Possible split titles ({mergeCandidates.length})
-              <span className="font-normal text-zinc-500">
-                — Combine alternate-titled entries of this magazine into one timeline
-              </span>
-            </span>
-            {mergeOpen ? (
-              <ChevronDown className="h-4 w-4 text-zinc-500" />
-            ) : (
-              <ChevronRight className="h-4 w-4 text-zinc-500" />
-            )}
-          </button>
-
-          {mergeOpen && (
-            <div className="border-t border-zinc-800/80 p-4 space-y-3">
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                {mergeCandidates.map((cand) => {
-                  const checked = selectedMergeIds.includes(cand.id);
-                  return (
-                    <label
-                      key={cand.id}
-                      className={`flex cursor-pointer items-center gap-3 rounded-lg border p-2.5 transition ${
-                        checked
-                          ? 'border-amber-500/60 bg-amber-500/10'
-                          : 'border-zinc-800 bg-zinc-900/60 hover:border-zinc-700'
-                      }`}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() =>
-                          setSelectedMergeIds((prev) =>
-                            prev.includes(cand.id)
-                              ? prev.filter((x) => x !== cand.id)
-                              : [...prev, cand.id]
-                          )
-                        }
-                        className="rounded border-zinc-700 bg-zinc-900 accent-amber-500"
-                      />
-                      {cand.cover_identifier && (
-                        <div className="h-12 w-9 shrink-0 overflow-hidden rounded bg-zinc-900">
-                          <CoverImage
-                            src={coverUrl(cand.cover_identifier)}
-                            alt={cand.name}
-                            className="h-full w-full object-cover"
-                            iconClassName="h-4 w-4 text-zinc-700"
-                          />
-                        </div>
-                      )}
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-xs font-medium text-zinc-200">{cand.name}</div>
-                        <div className="mt-0.5 text-[11px] text-zinc-500">
-                          {cand.issue_count} {cand.issue_count === 1 ? 'issue' : 'issues'}
-                          {cand.first_year ? ` • ${cand.first_year}${cand.last_year && cand.last_year !== cand.first_year ? `–${cand.last_year}` : ''}` : ''}
-                        </div>
-                      </div>
-                    </label>
-                  );
-                })}
-              </div>
-
-              <div className="flex items-center justify-end gap-2">
-                <button
-                  onClick={handleMergeSelected}
-                  disabled={selectedMergeIds.length === 0 || merging}
-                  className="flex items-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-amber-400 disabled:opacity-40"
-                >
-                  {merging ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Merge className="h-3.5 w-3.5" />
-                  )}
-                  Merge Selected into {series.name}
-                </button>
-              </div>
-            </div>
-          )}
-        </section>
-      )}
 
       {/* Shelf Controls */}
       <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800/80 bg-[#171a21]/70 px-4 py-3">

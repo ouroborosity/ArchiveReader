@@ -18,7 +18,6 @@ pub struct UserSeriesPrefRow {
     pub wiki_wikidata_id: Option<String>,
     pub wiki_facts_json: Option<String>,
     pub wiki_status: Option<String>,
-    pub topics: Option<String>,
     pub country: Option<String>,
     pub language: Option<String>,
     pub updated_at: i64,
@@ -87,7 +86,6 @@ impl UserDb {
                wiki_wikidata_id TEXT,
                wiki_facts_json TEXT,
                wiki_status TEXT,
-               topics TEXT,
                country TEXT,
                language TEXT,
                updated_at INTEGER NOT NULL
@@ -103,12 +101,6 @@ impl UserDb {
                is_special INTEGER,
                special_label TEXT,
                updated_at INTEGER NOT NULL
-             );
-
-             CREATE TABLE IF NOT EXISTS user_series_merges (
-               source_series_id TEXT PRIMARY KEY,
-               target_series_id TEXT NOT NULL,
-               created_at INTEGER NOT NULL
              );
 
              CREATE TABLE IF NOT EXISTS app_settings (
@@ -332,7 +324,7 @@ impl UserDb {
     pub fn get_user_series_pref(&self, series_id: &str) -> Option<UserSeriesPrefRow> {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
-            "SELECT series_id, name, cadence, timeline_mode, wiki_title, wiki_summary, wiki_url, wiki_thumbnail, wiki_wikidata_id, wiki_facts_json, wiki_status, topics, country, language, updated_at
+            "SELECT series_id, name, cadence, timeline_mode, wiki_title, wiki_summary, wiki_url, wiki_thumbnail, wiki_wikidata_id, wiki_facts_json, wiki_status, country, language, updated_at
              FROM user_series_prefs WHERE series_id = ?",
             [series_id],
             |r| {
@@ -348,10 +340,9 @@ impl UserDb {
                     wiki_wikidata_id: r.get(8)?,
                     wiki_facts_json: r.get(9)?,
                     wiki_status: r.get(10)?,
-                    topics: r.get(11)?,
-                    country: r.get(12)?,
-                    language: r.get(13)?,
-                    updated_at: r.get(14)?,
+                    country: r.get(11)?,
+                    language: r.get(12)?,
+                    updated_at: r.get(13)?,
                 })
             },
         )
@@ -394,10 +385,6 @@ impl UserDb {
         facts: Option<&WikiFacts>,
     ) {
         let now = now_ms();
-        let topics = facts
-            .and_then(|f| f.genre.as_ref())
-            .filter(|g| !g.is_empty())
-            .map(|g| g.join(", "));
         let country = facts
             .and_then(|f| f.country.as_ref())
             .filter(|c| !c.is_empty())
@@ -411,8 +398,8 @@ impl UserDb {
         let _ = conn.execute(
             "INSERT INTO user_series_prefs (
                series_id, wiki_status, wiki_title, wiki_summary, wiki_url, wiki_thumbnail,
-               wiki_wikidata_id, wiki_facts_json, topics, country, language, updated_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               wiki_wikidata_id, wiki_facts_json, country, language, updated_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(series_id) DO UPDATE SET
                wiki_status = excluded.wiki_status,
                wiki_title = excluded.wiki_title,
@@ -421,7 +408,6 @@ impl UserDb {
                wiki_thumbnail = excluded.wiki_thumbnail,
                wiki_wikidata_id = excluded.wiki_wikidata_id,
                wiki_facts_json = excluded.wiki_facts_json,
-               topics = COALESCE(excluded.topics, user_series_prefs.topics),
                country = COALESCE(excluded.country, user_series_prefs.country),
                language = COALESCE(excluded.language, user_series_prefs.language),
                updated_at = excluded.updated_at",
@@ -434,7 +420,6 @@ impl UserDb {
                 thumbnail,
                 wikidata_id,
                 facts_json,
-                topics,
                 country,
                 language,
                 now
@@ -563,94 +548,6 @@ impl UserDb {
             ],
         );
     }
-
-    pub fn get_merged_source_ids_set(&self) -> HashSet<String> {
-        let conn = self.conn.lock().unwrap();
-        let mut stmt = match conn.prepare("SELECT source_series_id FROM user_series_merges") {
-            Ok(s) => s,
-            Err(_) => return HashSet::new(),
-        };
-        stmt.query_map([], |r| r.get::<_, String>(0))
-            .map(|rows| rows.filter_map(Result::ok).collect())
-            .unwrap_or_default()
-    }
-
-    pub fn get_sources_merged_into(&self, target_series_id: &str) -> Vec<String> {
-        let conn = self.conn.lock().unwrap();
-        let mut stmt = match conn
-            .prepare("SELECT source_series_id FROM user_series_merges WHERE target_series_id = ?")
-        {
-            Ok(s) => s,
-            Err(_) => return Vec::new(),
-        };
-        stmt.query_map([target_series_id], |r| r.get::<_, String>(0))
-            .map(|rows| rows.filter_map(Result::ok).collect())
-            .unwrap_or_default()
-    }
-
-    pub fn resolve_merged_target_id(&self, series_id: &str) -> String {
-        let conn = self.conn.lock().unwrap();
-        let mut current = series_id.to_string();
-        let mut visited = HashSet::new();
-        visited.insert(current.clone());
-        let Ok(mut stmt) = conn.prepare(
-            "SELECT target_series_id FROM user_series_merges WHERE source_series_id = ?",
-        ) else {
-            return current;
-        };
-        loop {
-            let next: Option<String> = stmt
-                .query_row([&current], |r| r.get(0))
-                .optional()
-                .ok()
-                .flatten();
-            match next {
-                Some(target) if !target.is_empty() && visited.insert(target.clone()) => {
-                    current = target;
-                }
-                _ => break,
-            }
-        }
-        current
-    }
-
-    pub fn save_user_series_merge(&self, target_series_id: &str, source_series_ids: &[String]) {
-        let valid: Vec<&String> = source_series_ids
-            .iter()
-            .filter(|s| !s.is_empty() && s.as_str() != target_series_id)
-            .collect();
-        if valid.is_empty() {
-            return;
-        }
-        let now = now_ms();
-        let mut conn = self.conn.lock().unwrap();
-        if let Ok(tx) = conn.transaction() {
-            let ok = {
-                let prepared = (
-                    tx.prepare(
-                        "INSERT INTO user_series_merges (source_series_id, target_series_id, created_at)
-                         VALUES (?, ?, ?)
-                         ON CONFLICT(source_series_id) DO UPDATE SET target_series_id = excluded.target_series_id",
-                    ),
-                    tx.prepare(
-                        "UPDATE user_series_merges SET target_series_id = ? WHERE target_series_id = ?",
-                    ),
-                );
-                if let (Ok(mut ins), Ok(mut repoint)) = prepared {
-                    for src in valid {
-                        let _ = ins.execute(params![src, target_series_id, now]);
-                        let _ = repoint.execute(params![target_series_id, src]);
-                    }
-                    true
-                } else {
-                    false
-                }
-            };
-            if ok {
-                let _ = tx.commit();
-            }
-        };
-    }
 }
 
 #[cfg(test)]
@@ -666,40 +563,6 @@ mod tests {
         let paths = AppPaths::from_data_dir(base_dir.clone());
         let db = UserDb::open(&paths).unwrap();
         (base_dir, db)
-    }
-
-    #[test]
-    fn resolve_merged_target_id_handles_unmerged_single_chain_and_cycle() {
-        let (base_dir, db) = open_temp_user_db("ar_userdb_merge");
-
-        assert_eq!(db.resolve_merged_target_id("solo"), "solo");
-
-        db.save_user_series_merge("b", &["a".to_string()]);
-        assert_eq!(db.resolve_merged_target_id("a"), "b");
-        assert_eq!(db.resolve_merged_target_id("b"), "b");
-
-        {
-            let conn = db.conn.lock().unwrap();
-            conn.execute(
-                "INSERT INTO user_series_merges (source_series_id, target_series_id, created_at) VALUES ('b', 'c', 0)",
-                [],
-            )
-            .unwrap();
-        }
-        assert_eq!(db.resolve_merged_target_id("a"), "c");
-
-        {
-            let conn = db.conn.lock().unwrap();
-            conn.execute(
-                "INSERT OR REPLACE INTO user_series_merges (source_series_id, target_series_id, created_at) VALUES ('c', 'a', 0)",
-                [],
-            )
-            .unwrap();
-        }
-        assert_eq!(db.resolve_merged_target_id("a"), "c");
-
-        drop(db);
-        let _ = std::fs::remove_dir_all(&base_dir);
     }
 
     #[test]

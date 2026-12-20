@@ -86,17 +86,13 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/health", get(health))
         .route("/api/featured", get(featured))
         .route("/api/filters", get(filters))
+        .route("/api/search", get(search_all))
         .route("/api/series", get(series_list))
         .route(
             "/api/series/{id}",
             get(series_detail).patch(series_patch),
         )
         .route("/api/series/{id}/guide", get(series_guide))
-        .route(
-            "/api/series/{id}/merge-candidates",
-            get(series_merge_candidates),
-        )
-        .route("/api/series/{id}/merge", post(series_merge))
         .route("/api/series/{id}/wiki/search", get(series_wiki_search))
         .route("/api/series/{id}/wiki", put(series_wiki_put))
         .route("/api/issues/{identifier}", patch(issue_patch))
@@ -107,6 +103,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/app/update/install", post(app_update_install))
         .route("/api/app/open-url", post(app_open_url))
         .route("/api/catalog/status", get(catalog_status))
+        .route("/api/catalog/packs", get(catalog_packs_list))
+        .route("/api/catalog/packs/{id}/install", post(catalog_pack_install))
+        .route("/api/catalog/packs/{id}", delete(catalog_pack_remove))
         .route("/api/catalog/settings", put(catalog_settings_put))
         .route("/api/catalog/check", post(catalog_check))
         .route("/api/catalog/update", post(catalog_update))
@@ -175,8 +174,12 @@ async fn featured(State(state): State<AppState>) -> Json<Value> {
     Json(json!({ "featured": list }))
 }
 
-async fn filters(State(state): State<AppState>) -> Json<Value> {
-    Json(serde_json::to_value(state.catalog.get_available_filters()).unwrap_or(json!({})))
+async fn filters(
+    State(state): State<AppState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Json<Value> {
+    let pack = params.get("pack").map(String::as_str).filter(|s| !s.is_empty());
+    Json(serde_json::to_value(state.catalog.get_available_filters(pack)).unwrap_or(json!({})))
 }
 
 fn parse_filters(params: &HashMap<String, String>) -> SeriesSearchFilters {
@@ -185,14 +188,48 @@ fn parse_filters(params: &HashMap<String, String>) -> SeriesSearchFilters {
         .and_then(|s| s.parse::<i64>().ok())
         .unwrap_or(0);
     SeriesSearchFilters {
+        pack: params.get("pack").filter(|s| !s.is_empty()).cloned(),
         decade: params.get("decade").filter(|s| !s.is_empty()).cloned(),
         min_issues: if min_raw > 1 { Some(min_raw) } else { None },
-        topic: params.get("topic").filter(|s| !s.is_empty()).cloned(),
+        category: params
+            .get("category")
+            .or_else(|| params.get("topic"))
+            .filter(|s| !s.is_empty())
+            .cloned(),
         country: params.get("country").filter(|s| !s.is_empty()).cloned(),
         language: params.get("language").filter(|s| !s.is_empty()).cloned(),
         publisher: params.get("publisher").filter(|s| !s.is_empty()).cloned(),
         open_only: params.get("openOnly").is_some_and(|v| v == "1"),
     }
+}
+
+async fn search_all(
+    State(state): State<AppState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Json<Value> {
+    let q = params.get("q").map(String::as_str).unwrap_or("");
+    let sort = match params.get("sort").map(String::as_str) {
+        Some("name") => "name",
+        Some("year") => "year",
+        Some("issues") => "issues",
+        _ => "popular",
+    };
+    let limit = params
+        .get("issueLimit")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(40);
+    let offset = params
+        .get("issueOffset")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(0);
+    let filters = parse_filters(&params);
+    let series = state
+        .catalog
+        .search_series_local(&state.user_db, q, sort, &filters);
+    let issues = state
+        .catalog
+        .search_issues_local(&state.user_db, q, &filters, limit, offset);
+    Json(json!({ "series": series, "issues": issues }))
 }
 
 async fn series_list(
@@ -210,7 +247,14 @@ async fn series_list(
     let series = state
         .catalog
         .search_series_local(&state.user_db, q, sort, &filters);
-    Json(json!({ "series": series }))
+    if !q.trim().is_empty() {
+        let issues = state
+            .catalog
+            .search_issues_local(&state.user_db, q, &filters, 40, 0);
+        Json(json!({ "series": series, "issues": issues }))
+    } else {
+        Json(json!({ "series": series, "issues": [] }))
+    }
 }
 
 async fn series_detail(
@@ -219,16 +263,7 @@ async fn series_detail(
     Query(params): Query<HashMap<String, String>>,
 ) -> (StatusCode, Json<Value>) {
     let hide_restricted = params.get("hideRestricted").is_some_and(|v| v == "1");
-    let resolved_id = state.user_db.resolve_merged_target_id(&id);
-    let Some(series) = state
-        .catalog
-        .get_series_by_id(&state.user_db, &resolved_id)
-        .or_else(|| {
-            (resolved_id != id)
-                .then(|| state.catalog.get_series_by_id(&state.user_db, &id))
-                .flatten()
-        })
-    else {
+    let Some(series) = state.catalog.get_series_by_id(&state.user_db, &id) else {
         return (
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "Magazine not found in catalog" })),
@@ -258,8 +293,7 @@ async fn series_guide(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> (StatusCode, Json<Value>) {
-    let resolved_id = state.user_db.resolve_merged_target_id(&id);
-    let Some(mut series) = state.catalog.get_series_by_id(&state.user_db, &resolved_id) else {
+    let Some(mut series) = state.catalog.get_series_by_id(&state.user_db, &id) else {
         return (
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "Series not found" })),
@@ -309,73 +343,20 @@ async fn series_patch(
     Path(id): Path<String>,
     Json(body): Json<SeriesPatchBody>,
 ) -> (StatusCode, Json<Value>) {
-    let resolved_id = state.user_db.resolve_merged_target_id(&id);
-    if state
-        .catalog
-        .get_series_by_id(&state.user_db, &resolved_id)
-        .is_none()
-    {
+    if state.catalog.get_series_by_id(&state.user_db, &id).is_none() {
         return (
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "Series not found" })),
         );
     }
     state.user_db.save_user_series_settings(
-        &resolved_id,
+        &id,
         body.name.as_deref(),
         body.cadence.as_deref(),
         body.timeline_mode.as_deref(),
     );
-    let updated = state.catalog.get_series_by_id(&state.user_db, &resolved_id);
+    let updated = state.catalog.get_series_by_id(&state.user_db, &id);
     (StatusCode::OK, Json(json!({ "series": updated })))
-}
-
-async fn series_merge_candidates(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-) -> Json<Value> {
-    let resolved_id = state.user_db.resolve_merged_target_id(&id);
-    let candidates = state
-        .catalog
-        .find_merge_candidates(&state.user_db, &resolved_id);
-    Json(json!({ "candidates": candidates }))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct MergeBody {
-    source_ids: Option<Vec<String>>,
-}
-
-async fn series_merge(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    Json(body): Json<MergeBody>,
-) -> (StatusCode, Json<Value>) {
-    let resolved_id = state.user_db.resolve_merged_target_id(&id);
-    if state
-        .catalog
-        .get_series_by_id(&state.user_db, &resolved_id)
-        .is_none()
-    {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "Target series not found" })),
-        );
-    }
-    let source_ids: Vec<String> = body
-        .source_ids
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|sid| sid != &resolved_id)
-        .collect();
-    let count = source_ids.len();
-    state.user_db.save_user_series_merge(&resolved_id, &source_ids);
-    let updated = state.catalog.get_series_by_id(&state.user_db, &resolved_id);
-    (
-        StatusCode::OK,
-        Json(json!({ "series": updated, "mergedCount": count })),
-    )
 }
 
 async fn series_wiki_search(
@@ -401,8 +382,7 @@ async fn series_wiki_put(
     Path(id): Path<String>,
     Json(body): Json<WikiPutBody>,
 ) -> (StatusCode, Json<Value>) {
-    let resolved_id = state.user_db.resolve_merged_target_id(&id);
-    let Some(series) = state.catalog.get_series_by_id(&state.user_db, &resolved_id) else {
+    let Some(series) = state.catalog.get_series_by_id(&state.user_db, &id) else {
         return (
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "Series not found" })),
@@ -411,7 +391,7 @@ async fn series_wiki_put(
 
     if body.action == "unlink" {
         state.user_db.save_user_series_wiki(
-            &resolved_id,
+            &id,
             "unlinked",
             None,
             None,
@@ -420,7 +400,7 @@ async fn series_wiki_put(
             None,
             None,
         );
-        let updated = state.catalog.get_series_by_id(&state.user_db, &resolved_id);
+        let updated = state.catalog.get_series_by_id(&state.user_db, &id);
         return (StatusCode::OK, Json(json!({ "series": updated })));
     }
 
@@ -433,7 +413,7 @@ async fn series_wiki_put(
                 );
             };
             state.user_db.save_user_series_wiki(
-                &resolved_id,
+                &id,
                 "matched",
                 Some(&guide.title),
                 Some(&guide.summary),
@@ -442,7 +422,7 @@ async fn series_wiki_put(
                 guide.wikidata_id.as_deref(),
                 Some(&guide.facts),
             );
-            let Some(updated) = state.catalog.get_series_by_id(&state.user_db, &resolved_id) else {
+            let Some(updated) = state.catalog.get_series_by_id(&state.user_db, &id) else {
                 return (
                     StatusCode::NOT_FOUND,
                     Json(json!({ "error": "Series not found" })),
@@ -465,7 +445,7 @@ async fn series_wiki_put(
     };
     let guide = fetch_magazine_guide(&state.http_client, &series.name, &ctx).await;
     state.user_db.save_user_series_wiki(
-        &resolved_id,
+        &id,
         "matched",
         Some(&guide.title),
         Some(&guide.summary),
@@ -474,7 +454,7 @@ async fn series_wiki_put(
         guide.wikidata_id.as_deref(),
         Some(&guide.facts),
     );
-    let Some(updated) = state.catalog.get_series_by_id(&state.user_db, &resolved_id) else {
+    let Some(updated) = state.catalog.get_series_by_id(&state.user_db, &id) else {
         return (
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "Series not found" })),
@@ -586,6 +566,115 @@ async fn catalog_status(State(state): State<AppState>) -> Json<Value> {
         );
     }
     Json(val)
+}
+
+async fn catalog_packs_list(
+    State(state): State<AppState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> (StatusCode, Json<Value>) {
+    let installed = state.catalog.get_installed_packs();
+    let manifest_url = state.updater.get_configured_manifest_url(&state.user_db);
+    let include_remote = params.get("remote").is_some_and(|v| v == "1");
+
+    if !include_remote {
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "manifestUrl": manifest_url,
+                "installed": installed,
+                "remote": Value::Null,
+            })),
+        );
+    }
+
+    match state
+        .updater
+        .fetch_remote_manifest(&state.http_client, &state.user_db, None)
+        .await
+    {
+        Ok((resolved_url, remote)) => {
+            let installed_map: HashMap<String, Option<String>> = installed
+                .iter()
+                .map(|p| (p.id.clone(), p.version.clone()))
+                .collect();
+            let packs: Vec<Value> = remote
+                .packs
+                .iter()
+                .map(|rp| {
+                    let inst_ver = installed_map.get(&rp.id).cloned().flatten();
+                    let is_installed = installed_map.contains_key(&rp.id);
+                    let update_available =
+                        is_installed && inst_ver.as_deref() != Some(rp.version.as_str());
+                    json!({
+                        "id": rp.id,
+                        "label": rp.label,
+                        "description": rp.description,
+                        "defaultInstalled": rp.default_installed,
+                        "categories": rp.categories,
+                        "installed": is_installed,
+                        "installedVersion": inst_ver,
+                        "remoteVersion": rp.version,
+                        "updateAvailable": update_available,
+                        "issueCount": rp.issue_count,
+                        "seriesCount": rp.series_count,
+                        "uncompressedBytes": rp.uncompressed_bytes,
+                        "compressedBytes": rp.compressed_bytes,
+                    })
+                })
+                .collect();
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "manifestUrl": resolved_url,
+                    "installed": installed,
+                    "remote": remote,
+                    "packs": packs,
+                })),
+            )
+        }
+        Err(err) => (
+            StatusCode::OK,
+            Json(json!({
+                "manifestUrl": manifest_url,
+                "installed": installed,
+                "remote": Value::Null,
+                "remoteError": err,
+            })),
+        ),
+    }
+}
+
+async fn catalog_pack_install(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Option<Json<CatalogManifestOverrideBody>>,
+) -> (StatusCode, Json<Value>) {
+    let override_url = body.and_then(|b| b.0.manifest_url);
+    match state
+        .updater
+        .install_or_update_pack(
+            &state.http_client,
+            &state.user_db,
+            &state.catalog,
+            &state.paths,
+            &id,
+            override_url.as_deref(),
+        )
+        .await
+    {
+        Ok(res) => (StatusCode::OK, Json(serde_json::to_value(res).unwrap())),
+        Err(err) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": err }))),
+    }
+}
+
+async fn catalog_pack_remove(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> (StatusCode, Json<Value>) {
+    match state.updater.remove_pack(&state.catalog, &state.paths, &id).await {
+        Ok(res) => (StatusCode::OK, Json(serde_json::to_value(res).unwrap())),
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err }))),
+    }
 }
 
 #[derive(Deserialize)]
@@ -747,16 +836,10 @@ async fn reading_recent(
     let issue_ids: Vec<String> = rows.iter().map(|r| r.identifier.clone()).collect();
     let issues_map = state.catalog.get_issues_by_ids(&state.user_db, &issue_ids);
 
-    let mut needed_series_ids: Vec<String> = Vec::new();
-    let mut resolved_series_by_issue: HashMap<String, String> = HashMap::new();
-    for iss in issues_map.values() {
-        let resolved = state.user_db.resolve_merged_target_id(&iss.series_id);
-        needed_series_ids.push(resolved.clone());
-        if resolved != iss.series_id {
-            needed_series_ids.push(iss.series_id.clone());
-        }
-        resolved_series_by_issue.insert(iss.identifier.clone(), resolved);
-    }
+    let mut needed_series_ids: Vec<String> = issues_map
+        .values()
+        .map(|iss| iss.series_id.clone())
+        .collect();
     needed_series_ids.sort();
     needed_series_ids.dedup();
     let series_map = state
@@ -767,16 +850,7 @@ async fn reading_recent(
         .into_iter()
         .filter_map(|r| {
             let iss = issues_map.get(&r.identifier)?;
-            let resolved_series_id = resolved_series_by_issue
-                .get(&r.identifier)
-                .cloned()
-                .unwrap_or_else(|| iss.series_id.clone());
-            let ser = series_map
-                .get(&resolved_series_id)
-                .or_else(|| series_map.get(&iss.series_id));
-            let effective_series_id = ser
-                .map(|s| s.id.clone())
-                .unwrap_or(resolved_series_id);
+            let ser = series_map.get(&iss.series_id);
             Some(json!({
                 "identifier": r.identifier,
                 "current_page": r.current_page,
@@ -784,8 +858,8 @@ async fn reading_recent(
                 "bookmarks_json": r.bookmarks_json,
                 "last_read_at": r.last_read_at,
                 "title": iss.title,
-                "series_id": effective_series_id,
-                "series_name": ser.map(|s| s.name.clone()).unwrap_or_else(|| effective_series_id.clone()),
+                "series_id": iss.series_id,
+                "series_name": ser.map(|s| s.name.clone()).unwrap_or_else(|| iss.series_id.clone()),
                 "pub_year": iss.pub_year,
                 "pub_month": iss.pub_month,
             }))
@@ -1068,17 +1142,15 @@ mod tests {
         assert_eq!(json["identifier"], "OMNI197908/Best_of_OMNI_1_1980");
     }
 
-    #[tokio::test]
-    async fn borrow_only_issue_short_circuits_manifest_and_page_with_403() {
-        let base_dir = std::env::temp_dir().join(format!(
-            "ar_api_restricted_{}_{}",
-            std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
-        ));
-        let paths = AppPaths::from_data_dir(base_dir.clone());
-        paths.ensure_dirs().unwrap();
-
-        let conn = rusqlite::Connection::open(&paths.catalog_db_path).unwrap();
+    fn create_v2_pack_db(
+        path: &std::path::Path,
+        pack_id: &str,
+        label: &str,
+        categories_json: &str,
+        default_installed: bool,
+        sql_seed: &str,
+    ) {
+        let conn = rusqlite::Connection::open(path).unwrap();
         conn.execute_batch(
             "CREATE TABLE series (
                id TEXT PRIMARY KEY,
@@ -1100,13 +1172,18 @@ mod tests {
                wiki_facts_json TEXT,
                wiki_status TEXT NOT NULL DEFAULT 'pending',
                wiki_fetched_at INTEGER,
-               topics TEXT,
+               content_type TEXT,
+               categories TEXT,
+               tags TEXT,
                country TEXT,
                language TEXT,
                publisher TEXT,
                total_downloads INTEGER NOT NULL DEFAULT 0,
                open_issue_count INTEGER NOT NULL DEFAULT 0,
                updated_at INTEGER NOT NULL
+             );
+             CREATE VIRTUAL TABLE series_fts USING fts5(
+               series_id UNINDEXED, name, categories, tags, description, publisher, tokenize='unicode61'
              );
              CREATE TABLE issues (
                identifier TEXT PRIMARY KEY,
@@ -1126,15 +1203,66 @@ mod tests {
                access_restricted INTEGER NOT NULL DEFAULT 0,
                collections_json TEXT NOT NULL DEFAULT '[]',
                user_override INTEGER NOT NULL DEFAULT 0,
+               tags TEXT,
+               description TEXT,
                created_at INTEGER NOT NULL
              );
-             INSERT INTO series (id, name, sort_name, issue_count, updated_at)
-             VALUES ('test-mag', 'Test Mag', 'test mag', 1, 0);
-             INSERT INTO issues (identifier, series_id, title, access_restricted, created_at)
-             VALUES ('restricted-issue-1', 'test-mag', 'Test Mag #1', 1, 0);",
+             CREATE VIRTUAL TABLE issues_fts USING fts5(
+               identifier UNINDEXED, series_id UNINDEXED, title, tags, description, tokenize='unicode61'
+             );
+             CREATE TABLE sync_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
         )
         .unwrap();
-        drop(conn);
+        conn.execute_batch(sql_seed).unwrap();
+        for (k, v) in [
+            (archive_core::packs::SYNC_KEY_PACK_ID, pack_id),
+            (archive_core::packs::SYNC_KEY_PACK_LABEL, label),
+            (archive_core::packs::SYNC_KEY_PACK_DESCRIPTION, "Test pack"),
+            (
+                archive_core::packs::SYNC_KEY_PACK_DEFAULT_INSTALLED,
+                if default_installed { "true" } else { "false" },
+            ),
+            (
+                archive_core::packs::SYNC_KEY_PACK_CATEGORIES_JSON,
+                categories_json,
+            ),
+        ] {
+            conn.execute(
+                "INSERT INTO sync_state (key, value) VALUES (?, ?)",
+                [k, v],
+            )
+            .unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO series_fts (series_id, name, categories, tags, description, publisher)
+             SELECT id, name, COALESCE(categories, ''), COALESCE(tags, ''), COALESCE(description, ''), COALESCE(publisher, '') FROM series;
+             INSERT INTO issues_fts (identifier, series_id, title, tags, description)
+             SELECT identifier, series_id, title, COALESCE(tags, ''), COALESCE(description, '') FROM issues;",
+        )
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn borrow_only_issue_short_circuits_manifest_and_page_with_403() {
+        let base_dir = std::env::temp_dir().join(format!(
+            "ar_api_restricted_{}_{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let paths = AppPaths::from_data_dir(base_dir.clone());
+        paths.ensure_dirs().unwrap();
+
+        create_v2_pack_db(
+            &paths.pack_db_path("magazines").unwrap(),
+            "magazines",
+            "Magazines",
+            r#"["Computers & Tech","General"]"#,
+            true,
+            "INSERT INTO series (id, name, sort_name, content_type, categories, issue_count, updated_at)
+             VALUES ('test-mag', 'Test Mag', 'test mag', 'magazines', 'General', 1, 0);
+             INSERT INTO issues (identifier, series_id, title, access_restricted, created_at)
+             VALUES ('restricted-issue-1', 'test-mag', 'Test Mag #1', 1, 0);",
+        );
 
         let state = AppState::new(paths).unwrap();
         let app = build_router(state);
@@ -1164,106 +1292,129 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn merged_series_resolves_in_series_detail_and_reading_recent() {
+    async fn multi_pack_discovery_search_and_non_destructive_pack_removal() {
         let base_dir = std::env::temp_dir().join(format!(
-            "ar_api_merge_{}_{}",
+            "ar_api_multipack_{}_{}",
             std::process::id(),
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
         ));
         let paths = AppPaths::from_data_dir(base_dir.clone());
         paths.ensure_dirs().unwrap();
 
-        let conn = rusqlite::Connection::open(&paths.catalog_db_path).unwrap();
-        conn.execute_batch(
-            "CREATE TABLE series (
-               id TEXT PRIMARY KEY,
-               name TEXT NOT NULL,
-               sort_name TEXT NOT NULL,
-               ia_collection TEXT,
-               description TEXT,
-               cover_identifier TEXT,
-               issue_count INTEGER NOT NULL DEFAULT 0,
-               first_year INTEGER,
-               last_year INTEGER,
-               cadence TEXT NOT NULL DEFAULT 'auto',
-               timeline_mode TEXT NOT NULL DEFAULT 'auto',
-               wiki_title TEXT,
-               wiki_summary TEXT,
-               wiki_url TEXT,
-               wiki_thumbnail TEXT,
-               wiki_wikidata_id TEXT,
-               wiki_facts_json TEXT,
-               wiki_status TEXT NOT NULL DEFAULT 'pending',
-               wiki_fetched_at INTEGER,
-               topics TEXT,
-               country TEXT,
-               language TEXT,
-               publisher TEXT,
-               total_downloads INTEGER NOT NULL DEFAULT 0,
-               open_issue_count INTEGER NOT NULL DEFAULT 0,
-               updated_at INTEGER NOT NULL
-             );
-             CREATE TABLE issues (
-               identifier TEXT PRIMARY KEY,
-               series_id TEXT NOT NULL,
-               title TEXT NOT NULL,
-               raw_date TEXT,
-               pub_year INTEGER,
-               pub_month INTEGER,
-               pub_month_end INTEGER,
-               pub_day INTEGER,
-               volume INTEGER,
-               issue_number INTEGER,
-               issue_number_end INTEGER,
-               is_special INTEGER NOT NULL DEFAULT 0,
-               special_label TEXT,
-               downloads INTEGER NOT NULL DEFAULT 0,
-               access_restricted INTEGER NOT NULL DEFAULT 0,
-               collections_json TEXT NOT NULL DEFAULT '[]',
-               user_override INTEGER NOT NULL DEFAULT 0,
-               created_at INTEGER NOT NULL
-             );
-             INSERT INTO series (id, name, sort_name, issue_count, updated_at)
-             VALUES ('source-mag', 'Source Mag', 'source mag', 1, 0),
-                    ('target-mag', 'Target Mag', 'target mag', 1, 0);
-             INSERT INTO issues (identifier, series_id, title, access_restricted, created_at)
-             VALUES ('src-issue-1', 'source-mag', 'Source Issue #1', 0, 0),
-                    ('tgt-issue-1', 'target-mag', 'Target Issue #1', 0, 0);",
-        )
-        .unwrap();
-        drop(conn);
+        create_v2_pack_db(
+            &paths.pack_db_path("magazines").unwrap(),
+            "magazines",
+            "Magazines",
+            r#"["Computers & Tech","General"]"#,
+            true,
+            "INSERT INTO series (id, name, sort_name, content_type, categories, tags, issue_count, updated_at)
+             VALUES ('byte', 'Byte', 'byte', 'magazines', 'Computers & Tech', 'computers', 1, 0);
+             INSERT INTO issues (identifier, series_id, title, tags, description, created_at)
+             VALUES ('byte-1980', 'byte', 'Byte 1980', 'computers', 'Microcomputer review', 0);",
+        );
+        create_v2_pack_db(
+            &paths.pack_db_path("pulps").unwrap(),
+            "pulps",
+            "Pulps",
+            r#"["Science Fiction","General"]"#,
+            false,
+            "INSERT INTO series (id, name, sort_name, content_type, categories, tags, description, issue_count, updated_at)
+             VALUES ('astounding', 'Astounding', 'astounding', 'pulps', 'Science Fiction', 'science fiction, short stories', 'Science fiction short story pulp', 1, 0);
+             INSERT INTO issues (identifier, series_id, title, tags, description, created_at)
+             VALUES ('astounding-1950', 'astounding', 'Astounding 1950', 'science fiction, short stories', 'Classic science fiction short story issue', 0);",
+        );
+        // Should be ignored by dynamic pack discovery.
+        let _ = rusqlite::Connection::open(paths.staging_db_path()).unwrap();
 
         let state = AppState::new(paths).unwrap();
         state
             .user_db
-            .save_user_series_merge("target-mag", &["source-mag".to_string()]);
-        state
+            .save_reading_progress("astounding-1950", 5, 20, None);
+        let app = build_router(state.clone());
+
+        // /api/catalog/packs sees magazines + pulps, ignores catalog-staging.db.
+        let packs_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/catalog/packs")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(packs_res.status(), StatusCode::OK);
+        let packs_json: Value =
+            serde_json::from_slice(&packs_res.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert_eq!(packs_json["installed"].as_array().unwrap().len(), 2);
+
+        // /api/filters?pack=pulps returns curated categories from sync_state.
+        let filters_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/filters?pack=pulps")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(filters_res.status(), StatusCode::OK);
+        let filters_json: Value =
+            serde_json::from_slice(&filters_res.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert_eq!(filters_json["categories"], json!(["Science Fiction", "General"]));
+
+        // /api/search returns both matching series and matching issue.
+        let search_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/search?q=science%20fiction%20short%20story&pack=pulps")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(search_res.status(), StatusCode::OK);
+        let search_json: Value =
+            serde_json::from_slice(&search_res.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert_eq!(search_json["series"][0]["id"], "astounding");
+        assert_eq!(search_json["issues"][0]["identifier"], "astounding-1950");
+
+        // Removing pulps skips its row in /api/reading/recent but keeps it in user.db.
+        let del_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri("/api/catalog/packs/pulps")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(del_res.status(), StatusCode::OK);
+
+        let recent_res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/reading/recent")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let recent_json: Value =
+            serde_json::from_slice(&recent_res.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert_eq!(recent_json["recent"].as_array().unwrap().len(), 0);
+        assert!(state
             .user_db
-            .save_reading_progress("src-issue-1", 5, 20, None);
-        let app = build_router(state);
-
-        let detail_req = Request::builder()
-            .uri("/api/series/source-mag")
-            .body(Body::empty())
-            .unwrap();
-        let detail_res = app.clone().oneshot(detail_req).await.unwrap();
-        assert_eq!(detail_res.status(), StatusCode::OK);
-        let detail_bytes = detail_res.into_body().collect().await.unwrap().to_bytes();
-        let detail_json: Value = serde_json::from_slice(&detail_bytes).unwrap();
-        assert_eq!(detail_json["series"]["id"], "target-mag");
-        assert_eq!(detail_json["series"]["name"], "Target Mag");
-
-        let recent_req = Request::builder()
-            .uri("/api/reading/recent")
-            .body(Body::empty())
-            .unwrap();
-        let recent_res = app.oneshot(recent_req).await.unwrap();
-        assert_eq!(recent_res.status(), StatusCode::OK);
-        let recent_bytes = recent_res.into_body().collect().await.unwrap().to_bytes();
-        let recent_json: Value = serde_json::from_slice(&recent_bytes).unwrap();
-        assert_eq!(recent_json["recent"][0]["identifier"], "src-issue-1");
-        assert_eq!(recent_json["recent"][0]["series_id"], "target-mag");
-        assert_eq!(recent_json["recent"][0]["series_name"], "Target Mag");
+            .get_reading_progress("astounding-1950")
+            .is_some());
 
         let _ = std::fs::remove_dir_all(&base_dir);
     }

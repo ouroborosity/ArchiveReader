@@ -16,6 +16,7 @@ import {
   type AvailableFilters,
   type CatalogStatus,
   type FeaturedMagazine,
+  type IssueSearchHit,
   type RecentReadingItem,
   type SearchFilters,
   type Series,
@@ -52,6 +53,7 @@ export function HomePage({
   onOpenReader,
 }: HomePageProps) {
   const [seriesList, setSeriesList] = useState<Series[]>([]);
+  const [matchingIssues, setMatchingIssues] = useState<IssueSearchHit[]>([]);
   const [featured, setFeatured] = useState<FeaturedMagazine[]>([]);
   const [recent, setRecent] = useState<RecentReadingItem[]>([]);
   const [recentTotalCount, setRecentTotalCount] = useState(0);
@@ -62,19 +64,42 @@ export function HomePage({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [retryCount, setRetryCount] = useState(0);
 
+  const installedPacks = catalogStatus?.installedPacks ?? [];
+  const [activePack, setActivePack] = useState<string>('');
   const [filters, setFilters] = useState<SearchFilters>({});
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const [availableFilters, setAvailableFilters] = useState<AvailableFilters>({
-    topics: [],
+    categories: [],
     countries: [],
     languages: [],
     publishers: [],
   });
 
+  useEffect(() => {
+    if (installedPacks.length === 0) return;
+    setActivePack((prev) => {
+      if (prev && installedPacks.some((p) => p.id === prev)) return prev;
+      if (prev === '' && installedPacks.length > 1) return prev;
+      const def = installedPacks.find((p) => p.defaultInstalled) ?? installedPacks[0];
+      return def ? def.id : '';
+    });
+  }, [installedPacks]);
+
+  const handleSelectPack = (nextPack: string) => {
+    setActivePack(nextPack);
+    setFilters((f) => ({
+      ...f,
+      pack: nextPack || undefined,
+      category: undefined,
+    }));
+  };
+
+  const activePackInfo = installedPacks.find((p) => p.id === activePack) ?? null;
+
   const activeFilterCount =
     (filters.decade ? 1 : 0) +
     (filters.minIssues && filters.minIssues > 1 ? 1 : 0) +
-    (filters.topic ? 1 : 0) +
+    (filters.category ? 1 : 0) +
     (filters.language ? 1 : 0) +
     (filters.publisher ? 1 : 0) +
     (filters.openOnly ? 1 : 0);
@@ -83,10 +108,10 @@ export function HomePage({
 
   useEffect(() => {
     void api
-      .getFilters()
+      .getFilters(activePack || undefined)
       .then(setAvailableFilters)
       .catch(() => {});
-  }, [refreshTrigger]);
+  }, [activePack, refreshTrigger]);
 
   useEffect(() => {
     let cancelled = false;
@@ -110,10 +135,14 @@ export function HomePage({
     const timer = setTimeout(
       () => {
         api
-          .getSeriesList(searchQuery.trim(), sort, filters)
+          .getSeriesList(searchQuery.trim(), sort, {
+            ...filters,
+            pack: activePack || undefined,
+          })
           .then((sRes) => {
             if (cancelled) return;
             setSeriesList(sRes.series);
+            setMatchingIssues(sRes.issues ?? []);
             setHasLoaded(true);
           })
           .catch((err) => {
@@ -134,7 +163,7 @@ export function HomePage({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [searchQuery, sort, filters, refreshTrigger, retryCount]);
+  }, [searchQuery, sort, filters, activePack, refreshTrigger, retryCount]);
 
   const filterBar = (
     <div className="space-y-2">
@@ -159,7 +188,7 @@ export function HomePage({
 
         {hasActiveFilters && (
           <button
-            onClick={() => setFilters({})}
+            onClick={() => setFilters({ pack: activePack || undefined })}
             className="flex min-h-10 items-center gap-1 rounded-lg px-2.5 py-2 text-xs text-amber-300 hover:bg-zinc-800"
           >
             <X className="h-3.5 w-3.5" />
@@ -204,16 +233,16 @@ export function HomePage({
           <option value={50}>50+ issues</option>
         </select>
 
-        {availableFilters.topics.length > 0 && (
+        {availableFilters.categories.length > 0 && (
           <select
-            value={filters.topic ?? ''}
-            onChange={(e) => setFilters((f) => ({ ...f, topic: e.target.value || undefined }))}
-            className="w-full rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-2 text-sm text-zinc-200 outline-none focus:border-amber-500 md:w-auto md:max-w-[180px] md:py-1 md:text-xs"
+            value={filters.category ?? ''}
+            onChange={(e) => setFilters((f) => ({ ...f, category: e.target.value || undefined }))}
+            className="w-full rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-2 text-sm text-zinc-200 outline-none focus:border-amber-500 md:w-auto md:max-w-[200px] md:py-1 md:text-xs"
           >
-            <option value="">All Topics</option>
-            {availableFilters.topics.map((t) => (
-              <option key={t} value={t}>
-                {t}
+            <option value="">All Categories</option>
+            {availableFilters.categories.map((c) => (
+              <option key={c} value={c}>
+                {c}
               </option>
             ))}
           </select>
@@ -262,7 +291,7 @@ export function HomePage({
 
         {hasActiveFilters && (
           <button
-            onClick={() => setFilters({})}
+            onClick={() => setFilters({ pack: activePack || undefined })}
             className="hidden md:flex ml-auto items-center gap-1 rounded-md px-2 py-1 text-amber-300 hover:bg-zinc-800"
           >
             <X className="h-3 w-3" />
@@ -372,21 +401,23 @@ export function HomePage({
             )}
             <h1 className="font-serif-display text-2xl tracking-wide text-zinc-100">
               {searchQuery.trim()
-                ? `Magazines matching “${searchQuery.trim()}”`
-                : 'Magazine Rack'}
+                ? `Results matching “${searchQuery.trim()}”`
+                : activePackInfo
+                ? activePackInfo.label
+                : 'Catalog Shelf'}
             </h1>
             {searchQuery.trim() ? (
               !hasLoaded && loading ? null : (
                 <span className="flex items-center gap-1.5 rounded-full bg-zinc-800/90 px-2.5 py-0.5 font-mono-code text-xs text-zinc-400">
                   {loading && <Loader2 className="h-3 w-3 animate-spin text-amber-400" />}
-                  {seriesList.length}
+                  {seriesList.length} series{matchingIssues.length > 0 ? ` • ${matchingIssues.length} issues` : ''}
                 </span>
               )
             ) : (
               catalogStatus && (
                 <span className="flex items-center gap-1.5 rounded-full bg-zinc-800/90 px-2.5 py-0.5 font-mono-code text-xs text-zinc-400">
                   {loading && <Loader2 className="h-3 w-3 animate-spin text-amber-400" />}
-                  {catalogStatus.seriesCountOver5.toLocaleString()} Magazines
+                  {(activePackInfo ? activePackInfo.seriesCount : catalogStatus.seriesCount).toLocaleString()} Series
                 </span>
               )
             )}
@@ -414,6 +445,39 @@ export function HomePage({
             ))}
           </div>
         </div>
+
+        {installedPacks.length > 1 && (
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+            {installedPacks.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => handleSelectPack(p.id)}
+                className={`whitespace-nowrap rounded-full border px-3.5 py-1.5 text-xs font-medium transition ${
+                  activePack === p.id
+                    ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
+                    : 'border-zinc-800 bg-zinc-900/70 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
+                }`}
+              >
+                {p.label}
+                <span className="ml-1.5 font-mono-code text-[10px] opacity-70">
+                  {p.seriesCount.toLocaleString()}
+                </span>
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => handleSelectPack('')}
+              className={`whitespace-nowrap rounded-full border px-3.5 py-1.5 text-xs font-medium transition ${
+                activePack === ''
+                  ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
+                  : 'border-zinc-800 bg-zinc-900/70 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
+              }`}
+            >
+              All Installed
+            </button>
+          </div>
+        )}
 
         {filterBar}
 
@@ -444,61 +508,125 @@ export function HomePage({
               Open <strong className="text-zinc-200">Settings → Catalog</strong> to check for and download the latest magazine catalog snapshot.
             </p>
           </div>
-        ) : seriesList.length === 0 ? (
+        ) : seriesList.length === 0 && matchingIssues.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-zinc-800 bg-zinc-900/30 p-12 text-center">
             <BookMarked className="mx-auto h-10 w-10 text-zinc-600" />
             <h3 className="mt-3 text-base font-medium text-zinc-200">
-              No matching magazines found
+              No matching results found
             </h3>
             <p className="mx-auto mt-1 max-w-md text-xs text-zinc-400">
-              Try clearing active filters or searching a different magazine title.
+              Try clearing active filters or searching different keywords.
             </p>
           </div>
         ) : (
-          <div
-            className={`grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 transition-opacity ${
-              loading ? 'opacity-60' : 'opacity-100'
-            }`}
-          >
-            {seriesList.map((s) => (
-              <button
-                key={s.id}
-                onClick={() => onOpenSeries(s.id, s.name)}
-                className="group flex flex-col overflow-hidden rounded-xl border border-zinc-800/80 bg-[#171a21] text-left transition hover:-translate-y-0.5 hover:border-amber-500/50 hover:shadow-lg hover:shadow-black/40"
+          <div className="space-y-8">
+            {seriesList.length > 0 && (
+              <div
+                className={`grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 transition-opacity ${
+                  loading ? 'opacity-60' : 'opacity-100'
+                }`}
               >
-                <div className="relative aspect-[3/4] w-full overflow-hidden bg-zinc-900">
-                  {s.cover_identifier ? (
-                    <CoverImage
-                      src={coverUrl(s.cover_identifier)}
-                      alt={s.name}
-                      className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
-                      iconClassName="h-10 w-10 text-zinc-700"
-                    />
-                  ) : (
-                    <div className="flex h-full w-full items-center justify-center text-zinc-700">
-                      <BookMarked className="h-10 w-10" />
+                {seriesList.map((s) => (
+                  <button
+                    key={s.id}
+                    onClick={() => onOpenSeries(s.id, s.name)}
+                    className="group flex flex-col overflow-hidden rounded-xl border border-zinc-800/80 bg-[#171a21] text-left transition hover:-translate-y-0.5 hover:border-amber-500/50 hover:shadow-lg hover:shadow-black/40"
+                  >
+                    <div className="relative aspect-[3/4] w-full overflow-hidden bg-zinc-900">
+                      {s.cover_identifier ? (
+                        <CoverImage
+                          src={coverUrl(s.cover_identifier)}
+                          alt={s.name}
+                          className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                          iconClassName="h-10 w-10 text-zinc-700"
+                        />
+                      ) : (
+                        <div className="flex h-full w-full items-center justify-center text-zinc-700">
+                          <BookMarked className="h-10 w-10" />
+                        </div>
+                      )}
+                      <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/40 to-transparent p-3 pt-8">
+                        <span className="inline-block rounded-md bg-black/70 px-2 py-0.5 font-mono-code text-[11px] font-medium text-amber-300 ring-1 ring-white/10">
+                          {s.issue_count} {s.issue_count === 1 ? 'issue' : 'issues'}
+                        </span>
+                      </div>
                     </div>
-                  )}
-                  <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/40 to-transparent p-3 pt-8">
-                    <span className="inline-block rounded-md bg-black/70 px-2 py-0.5 font-mono-code text-[11px] font-medium text-amber-300 ring-1 ring-white/10">
-                      {s.issue_count} {s.issue_count === 1 ? 'issue' : 'issues'}
-                    </span>
-                  </div>
+                    <div className="p-3">
+                      <div className="line-clamp-1 font-medium text-zinc-100 group-hover:text-amber-300">
+                        {s.name}
+                      </div>
+                      <div className="mt-1 text-xs text-zinc-500">
+                        {s.first_year
+                          ? s.last_year && s.last_year !== s.first_year
+                            ? `${s.first_year}–${s.last_year}`
+                            : `${s.first_year}`
+                          : 'Undated'}
+                      </div>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {searchQuery.trim() && matchingIssues.length > 0 && (
+              <div className="space-y-3">
+                <div className="flex items-center gap-2 text-xs font-semibold tracking-wider text-zinc-400 uppercase">
+                  <BookMarked className="h-3.5 w-3.5 text-amber-400" />
+                  Matching Issues ({matchingIssues.length})
                 </div>
-                <div className="p-3">
-                  <div className="line-clamp-1 font-medium text-zinc-100 group-hover:text-amber-300">
-                    {s.name}
-                  </div>
-                  <div className="mt-1 text-xs text-zinc-500">
-                    {s.first_year
-                      ? s.last_year && s.last_year !== s.first_year
-                        ? `${s.first_year}–${s.last_year}`
-                        : `${s.first_year}`
-                      : 'Undated'}
-                  </div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {matchingIssues.map((hit) => (
+                    <div
+                      key={hit.identifier}
+                      className="group flex gap-3 rounded-xl border border-zinc-800/80 bg-[#171a21] p-3 transition hover:border-amber-500/40 hover:bg-[#1c2029]"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onOpenReader(hit.identifier, hit.seriesName || hit.title)}
+                        className="h-20 w-14 shrink-0 overflow-hidden rounded-md bg-zinc-900 ring-1 ring-zinc-800"
+                      >
+                        <CoverImage
+                          src={coverUrl(hit.identifier)}
+                          alt={hit.title}
+                          className="h-full w-full object-cover"
+                          iconClassName="h-5 w-5 text-zinc-700"
+                        />
+                      </button>
+                      <div className="min-w-0 flex-1 flex flex-col justify-between">
+                        <button
+                          type="button"
+                          onClick={() => onOpenReader(hit.identifier, hit.seriesName || hit.title)}
+                          className="text-left"
+                        >
+                          <div className="line-clamp-1 text-sm font-medium text-zinc-100 group-hover:text-amber-300">
+                            {hit.title}
+                          </div>
+                          {hit.description && (
+                            <p className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-zinc-400">
+                              {hit.description}
+                            </p>
+                          )}
+                        </button>
+                        <div className="mt-2 flex items-center justify-between gap-2 text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => onOpenSeries(hit.seriesId, hit.seriesName)}
+                            className="truncate font-medium text-amber-400/90 hover:text-amber-300"
+                          >
+                            {hit.seriesName}
+                          </button>
+                          <span className="shrink-0 font-mono-code text-zinc-500">
+                            {hit.pubYear ?? ''}
+                            {hit.pubYear && hit.issueNumber ? ' • ' : ''}
+                            {hit.issueNumber ? `#${hit.issueNumber}` : ''}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
                 </div>
-              </button>
-            ))}
+              </div>
+            )}
           </div>
         )}
       </section>

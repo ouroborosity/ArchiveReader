@@ -147,7 +147,9 @@ pub struct SeriesRow {
     pub wiki_facts_json: Option<String>,
     pub wiki_status: String,
     pub wiki_fetched_at: Option<i64>,
-    pub topics: Option<String>,
+    pub content_type: Option<String>,
+    pub categories: Option<String>,
+    pub tags: Option<String>,
     pub country: Option<String>,
     pub language: Option<String>,
     pub publisher: Option<String>,
@@ -175,6 +177,8 @@ pub struct IssueRow {
     pub access_restricted: i64,
     pub collections_json: String,
     pub user_override: i64,
+    pub tags: Option<String>,
+    pub description: Option<String>,
     pub created_at: i64,
 }
 
@@ -206,6 +210,8 @@ pub struct RawIAItem {
     pub language: Option<serde_json::Value>,
     #[serde(default)]
     pub publisher: Option<serde_json::Value>,
+    #[serde(default)]
+    pub description: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -229,7 +235,10 @@ pub struct ParsedIssue {
     pub ia_collection: Option<String>,
     pub series_slug: String,
     pub series_name: String,
-    pub topics: Vec<String>,
+    pub content_type: Option<String>,
+    pub categories: Vec<String>,
+    pub tags: Vec<String>,
+    pub description: Option<String>,
     pub language: Option<String>,
     pub publisher: Option<String>,
 }

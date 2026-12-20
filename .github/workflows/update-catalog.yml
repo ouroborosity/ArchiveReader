@@ -11,10 +11,15 @@ on:
         type: boolean
         default: false
       reorganize:
-        description: Run builder:reorganize before exporting
+        description: Run archive-builder reorganize before exporting
         required: false
         type: boolean
         default: false
+      unpack_max_minutes:
+        description: Maximum minutes to spend unpacking candidate packs during sync
+        required: false
+        type: string
+        default: '60'
 
 permissions:
   contents: read
@@ -39,27 +44,29 @@ jobs:
       - name: Build archive-builder
         run: cargo build --release -p archive-builder
 
-      - name: Seed existing catalog (for incremental sync)
+      - name: Seed existing staging catalog (for incremental sync)
         if: ${{ inputs.full_rebuild != true }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p data
-          if gh release download catalog-latest --pattern "catalog.db.gz" --dir data --clobber; then
-            gunzip -f data/catalog.db.gz
+          if gh release download catalog-latest --pattern "catalog-staging.db.gz" --dir data --clobber; then
+            gunzip -f data/catalog-staging.db.gz
           else
-            echo "No prior catalog-latest release found; starting with a fresh full scrape."
+            echo "No prior catalog-staging.db.gz found on catalog-latest; starting with a fresh full scrape."
           fi
 
       - name: Sync catalog
+        env:
+          UNPACK_MAX_MINUTES: ${{ inputs.unpack_max_minutes || '60' }}
         run: |
           if [ "${{ inputs.full_rebuild }}" = "true" ]; then
-            ./target/release/archive-builder sync --full --reset
+            ./target/release/archive-builder sync --full --reset --max-minutes="${UNPACK_MAX_MINUTES}"
           elif [ "${{ github.event_name }}" = "schedule" ] && [ "$(date -u +%-d)" -le 7 ]; then
-            echo "Monthly scheduled prune run (first Sunday of the month): running full sync with --reset against seeded catalog."
-            ./target/release/archive-builder sync --full --reset
+            echo "Monthly scheduled prune run (first Sunday of the month): running full sync with --reset against seeded staging catalog."
+            ./target/release/archive-builder sync --full --reset --max-minutes="${UNPACK_MAX_MINUTES}"
           else
-            ./target/release/archive-builder sync
+            ./target/release/archive-builder sync --max-minutes="${UNPACK_MAX_MINUTES}"
           fi
 
       - name: Reorganize catalog
@@ -70,15 +77,23 @@ jobs:
         run: |
           ./target/release/archive-builder export --base-url="https://github.com/${{ github.repository }}/releases/download/catalog-latest"
           ./target/release/archive-builder status
+          ls -lh data/releases/catalog-*.db.gz data/releases/catalog-manifest.json
 
       - name: Publish to catalog-latest release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          NOTES="Automated catalog snapshot updated on $(date -u +%Y-%m-%d)."
+          shopt -s nullglob
+          ASSETS=(data/releases/catalog-*.db.gz data/releases/catalog-manifest.json)
+          if [ "${#ASSETS[@]}" -lt 2 ]; then
+            echo "Expected catalog pack archives and catalog-manifest.json in data/releases/"
+            exit 1
+          fi
+          NOTES="Automated v2 multi-pack catalog snapshot updated on $(date -u +%Y-%m-%d)."
           if gh release view catalog-latest >/dev/null 2>&1; then
-            gh release upload catalog-latest data/releases/catalog.db.gz data/releases/catalog-manifest.json --clobber
+            gh release upload catalog-latest "${ASSETS[@]}" --clobber
             gh release edit catalog-latest --notes "$NOTES"
+            gh release delete-asset catalog-latest catalog.db.gz --yes || true
           else
-            gh release create catalog-latest data/releases/catalog.db.gz data/releases/catalog-manifest.json --title "Catalog Latest" --notes "$NOTES" --latest=false
+            gh release create catalog-latest "${ASSETS[@]}" --title "Catalog Latest" --notes "$NOTES" --latest=false
           fi

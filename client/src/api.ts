@@ -25,9 +25,10 @@ export interface WikiFacts {
 }
 
 export interface SearchFilters {
+  pack?: string;
   decade?: string;
   minIssues?: number;
-  topic?: string;
+  category?: string;
   country?: string;
   language?: string;
   publisher?: string;
@@ -35,7 +36,7 @@ export interface SearchFilters {
 }
 
 export interface AvailableFilters {
-  topics: string[];
+  categories: string[];
   countries: string[];
   languages: string[];
   publishers: string[];
@@ -61,6 +62,9 @@ export interface Series {
   wiki_facts_json: string | null;
   wikiFacts?: WikiFacts | null;
   wiki_status: 'pending' | 'matched' | 'not_found' | 'unlinked';
+  content_type?: string | null;
+  categories?: string | null;
+  tags?: string | null;
 }
 
 export interface Issue {
@@ -79,6 +83,24 @@ export interface Issue {
   special_label: string | null;
   downloads: number;
   access_restricted: number;
+  tags?: string | null;
+  description?: string | null;
+}
+
+export interface IssueSearchHit {
+  identifier: string;
+  seriesId: string;
+  seriesName: string;
+  packId: string;
+  title: string;
+  pubYear: number | null;
+  pubMonth: number | null;
+  volume: number | null;
+  issueNumber: number | null;
+  downloads: number;
+  accessRestricted: number;
+  tags: string | null;
+  description: string | null;
 }
 
 export type CalendarSlot =
@@ -178,6 +200,59 @@ export interface FeaturedMagazine {
   coverIdentifier: string | null;
 }
 
+export interface InstalledPackInfo {
+  id: string;
+  label: string;
+  description: string;
+  defaultInstalled: boolean;
+  categories: string[];
+  version: string | null;
+  builtAt: number | null;
+  issueCount: number;
+  seriesCount: number;
+  dbSizeBytes: number;
+}
+
+export interface RemotePackManifestEntry {
+  id: string;
+  label: string;
+  description: string;
+  defaultInstalled: boolean;
+  version: string;
+  issueCount: number;
+  seriesCount: number;
+  uncompressedBytes: number;
+  compressedBytes: number;
+  sha256: string;
+  fileName: string;
+  url: string;
+  categories: string[];
+}
+
+export interface CatalogPackEntry {
+  id: string;
+  label: string;
+  description: string;
+  defaultInstalled: boolean;
+  categories: string[];
+  installed: boolean;
+  installedVersion: string | null;
+  remoteVersion: string;
+  updateAvailable: boolean;
+  issueCount: number;
+  seriesCount: number;
+  uncompressedBytes: number;
+  compressedBytes: number;
+}
+
+export interface PackUpdateStatus {
+  id: string;
+  installed: boolean;
+  installedVersion: string | null;
+  remoteVersion: string;
+  updateAvailable: boolean;
+}
+
 export interface CatalogStatus {
   available: boolean;
   version: string | null;
@@ -188,19 +263,14 @@ export interface CatalogStatus {
   seriesCountOver5: number;
   dbSizeBytes: number;
   manifestUrl: string;
+  installedPacks: InstalledPackInfo[];
 }
 
 export interface RemoteCatalogManifest {
   version: string;
-  schemaVersion?: number;
+  schemaVersion: number;
   builtAt: number;
-  issueCount: number;
-  seriesCount: number;
-  uncompressedBytes: number;
-  compressedBytes: number;
-  sha256: string;
-  fileName: string;
-  url: string;
+  packs: RemotePackManifestEntry[];
 }
 
 export interface RecentReadingItem {
@@ -314,9 +384,10 @@ async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
 
 function buildFilterParams(base: Record<string, string>, filters?: SearchFilters): string {
   const qs = new URLSearchParams(base);
+  if (filters?.pack) qs.set('pack', filters.pack);
   if (filters?.decade) qs.set('decade', filters.decade);
   if (filters?.minIssues && filters.minIssues > 1) qs.set('minIssues', String(filters.minIssues));
-  if (filters?.topic) qs.set('topic', filters.topic);
+  if (filters?.category) qs.set('category', filters.category);
   if (filters?.country) qs.set('country', filters.country);
   if (filters?.language) qs.set('language', filters.language);
   if (filters?.publisher) qs.set('publisher', filters.publisher);
@@ -326,9 +397,14 @@ function buildFilterParams(base: Record<string, string>, filters?: SearchFilters
 
 export const api = {
   getFeatured: () => apiJson<{ featured: FeaturedMagazine[] }>('/api/featured'),
-  getFilters: () => apiJson<AvailableFilters>('/api/filters'),
+  getFilters: (pack?: string) => {
+    const qs = pack ? `?pack=${encodeURIComponent(pack)}` : '';
+    return apiJson<AvailableFilters>(`/api/filters${qs}`);
+  },
   getSeriesList: (q = '', sort: 'popular' | 'name' | 'issues' | 'year' = 'popular', filters?: SearchFilters) =>
-    apiJson<{ series: Series[] }>(`/api/series?${buildFilterParams({ q, sort }, filters)}`),
+    apiJson<{ series: Series[]; issues: IssueSearchHit[] }>(
+      `/api/series?${buildFilterParams({ q, sort }, filters)}`
+    ),
   getSeriesDetail: (id: string, hideRestricted = false, nameHint?: string) => {
     const qs = new URLSearchParams({ hideRestricted: hideRestricted ? '1' : '0' });
     if (nameHint) qs.set('name', nameHint);
@@ -357,13 +433,6 @@ export const api = {
     }),
   getSeriesGuide: (id: string) =>
     apiJson<{ series: Series }>(`/api/series/${encodeURIComponent(id)}/guide`),
-  getMergeCandidates: (seriesId: string) =>
-    apiJson<{ candidates: Series[] }>(`/api/series/${encodeURIComponent(seriesId)}/merge-candidates`),
-  mergeSeries: (targetId: string, sourceIds: string[]) =>
-    apiJson<{ series: Series; movedIssuesCount: number }>(
-      `/api/series/${encodeURIComponent(targetId)}/merge`,
-      { method: 'POST', body: JSON.stringify({ sourceIds }) }
-    ),
   updateSeriesSettings: (id: string, patch: { name?: string; cadence?: Cadence; timeline_mode?: TimelineMode }) =>
     apiJson<{ series: Series }>(`/api/series/${encodeURIComponent(id)}`, {
       method: 'PATCH',
@@ -410,6 +479,24 @@ export const api = {
   clearReadingHistory: () =>
     apiJson<{ deletedCount: number }>('/api/reading', { method: 'DELETE' }),
   getCatalogStatus: () => apiJson<CatalogStatus>('/api/catalog/status'),
+  getCatalogPacks: (includeRemote = false) =>
+    apiJson<{
+      manifestUrl: string;
+      installed: InstalledPackInfo[];
+      remote: RemoteCatalogManifest | null;
+      packs?: CatalogPackEntry[];
+      remoteError?: string;
+    }>(`/api/catalog/packs${includeRemote ? '?remote=1' : ''}`),
+  installCatalogPack: (packId: string, manifestUrl?: string) =>
+    apiJson<{ id: string; version: string; issueCount: number; seriesCount: number }>(
+      `/api/catalog/packs/${encodeURIComponent(packId)}/install`,
+      { method: 'POST', body: JSON.stringify({ manifestUrl }) }
+    ),
+  removeCatalogPack: (packId: string) =>
+    apiJson<{ id: string; removed: boolean }>(
+      `/api/catalog/packs/${encodeURIComponent(packId)}`,
+      { method: 'DELETE' }
+    ),
   saveCatalogSettings: (manifestUrl: string) =>
     apiJson<{ manifestUrl: string }>('/api/catalog/settings', {
       method: 'PUT',
@@ -421,12 +508,18 @@ export const api = {
       currentVersion: string | null;
       remote: RemoteCatalogManifest;
       updateAvailable: boolean;
+      packs: PackUpdateStatus[];
     }>('/api/catalog/check', {
       method: 'POST',
       body: JSON.stringify({ manifestUrl }),
     }),
   applyCatalogUpdate: (manifestUrl?: string) =>
-    apiJson<{ version: string; issueCount: number; seriesCount: number }>('/api/catalog/update', {
+    apiJson<{
+      version: string;
+      issueCount: number;
+      seriesCount: number;
+      updatedPacks: Array<{ id: string; version: string; issueCount: number; seriesCount: number }>;
+    }>('/api/catalog/update', {
       method: 'POST',
       body: JSON.stringify({ manifestUrl }),
     }),

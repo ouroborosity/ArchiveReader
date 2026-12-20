@@ -26,9 +26,9 @@ Core Architectural Invariants
 
 2. Dual-Database Separation & Data Integrity
 
-• catalog.db is strictly read-only at runtime: Never write user preferences, reading progress, or overrides into catalog.db. All user state belongs in user.db (reading_progress, user_series_prefs, user_issue_overrides, user_series_merges, app_settings) so CatalogUpdater can atomically swap catalog.db on update.
+• catalog.db packs are strictly read-only at runtime: Never write user preferences, reading progress, or overrides into catalog-<id>.db. All user state belongs in user.db (reading_progress, user_series_prefs, user_issue_overrides, app_settings) so CatalogUpdater can atomically swap catalog pack DBs on install/update/remove.
 • Bounded SQLite Queries: Never fetch an entire table into Rust memory to filter by ID in application code. Always use parameterized WHERE col IN (?, ...) queries chunked to <= 500 parameters per batch.
-• Canonical Series Resolution: Any endpoint or query resolving a series_id from URLs, reading history, or user data must follow user_series_merges to its canonical target ID before fetching or displaying series metadata.
+• Builder-Side Series Resolution: Series deduplication and merging happen in the builder (aliases.toml + scored straggler folding) before pack export. Do not reintroduce runtime user_series_merges indirection.
 • Destructive Write Ordering: Never delete or overwrite parent records (such as unpacked packs in unpack.rs or active databases in catalog_updater.rs) unless the replacement INSERT/UPSERT or SHA-256 checksum verification has explicitly returned Ok(...).
 
 3. Concurrency, Caching & Frontend Performance

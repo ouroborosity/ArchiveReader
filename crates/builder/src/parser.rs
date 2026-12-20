@@ -1,3 +1,6 @@
+use crate::classify::{
+    clean_and_truncate_description, normalize_issue_tags, MAX_ISSUE_DESCRIPTION_CHARS,
+};
 use archive_core::language::normalize_language;
 use archive_core::types::{ParsedIssue, RawIAItem};
 use fancy_regex::Regex as FancyRegex;
@@ -14,8 +17,6 @@ static UMBRELLA_COLLECTIONS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| 
         "folkscanomy_electronics",
         "folkscanomy_computer",
         "folkscanomy_science",
-        "folkscanomy_gaming",
-        "computer-magazine-archive",
         "computermagazines",
         "additional_collections",
         "opensource",
@@ -26,12 +27,13 @@ static UMBRELLA_COLLECTIONS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| 
         "americana",
         "periodicals",
         "magazines",
-        "vintage_magazines",
-        "pulp_magazine_archive",
         "pulpmagazinearchive",
         "comics",
-        "zine_world",
+        "comics_inbox",
         "zines",
+        "newsletters_inbox",
+        "newsletters",
+        "catalogs",
         "magazine_contributions",
         "retrocomputing",
         "videogames",
@@ -125,21 +127,6 @@ fn season_range(s: &str) -> Option<(i64, i64)> {
         "summer" => Some((6, 8)),
         "fall" | "autumn" => Some((9, 11)),
         "winter" => Some((12, 12)),
-        _ => None,
-    }
-}
-
-fn collection_topic(col: &str) -> Option<&'static str> {
-    match col {
-        "computermagazines" | "computer-magazine-archive" | "folkscanomy_computer"
-        | "retrocomputing" => Some("Computers"),
-        "folkscanomy_electronics" => Some("Electronics"),
-        "folkscanomy_science" => Some("Science"),
-        "folkscanomy_gaming" | "videogames" => Some("Video Games"),
-        "cinemamagazinesmisc" => Some("Cinema & Film"),
-        "pulp_magazine_archive" | "pulpmagazinearchive" => Some("Pulp Fiction"),
-        "comics" => Some("Comics"),
-        "zine_world" | "zines" => Some("Zines"),
         _ => None,
     }
 }
@@ -271,7 +258,10 @@ static NON_ALNUM_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^a-z0-9]+"
 static EDGE_DASH_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^-+|-+$").unwrap());
 static MAG_WORD_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bmagazine\b").unwrap());
 static DIGITS_ONLY_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d+$").unwrap());
-static MAG_RACK_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)magazine_rack").unwrap());
+static REGION_SUFFIX_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\s*\((?:uk|us|usa|au|aus|ca|can|eu|intl|international)\)\s*$").unwrap());
+static INTL_ABBR_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\bint'?l\.?\b").unwrap());
 
 pub fn as_array(val: Option<&serde_json::Value>) -> Vec<String> {
     match val {
@@ -296,34 +286,6 @@ pub fn as_string(val: Option<&serde_json::Value>) -> String {
     }
 }
 
-pub fn extract_topics(raw_subject: Option<&serde_json::Value>, collections: &[String]) -> Vec<String> {
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for col in collections {
-        if let Some(mapped) = collection_topic(&col.to_lowercase().trim()) {
-            if seen.insert(mapped.to_string()) {
-                out.push(mapped.to_string());
-            }
-        }
-    }
-    for subj in as_array(raw_subject) {
-        for part in subj.split([';', ',']) {
-            let clean = part.trim();
-            let len = clean.chars().count();
-            if (3..=36).contains(&len) && !MAG_RACK_RE.is_match(clean) {
-                if seen.insert(clean.to_string()) {
-                    out.push(clean.to_string());
-                    if out.len() >= 5 {
-                        return out;
-                    }
-                }
-            }
-        }
-    }
-    out.truncate(5);
-    out
-}
-
 pub fn slugify(text: &str) -> String {
     let decomposed: String = text
         .nfd()
@@ -344,9 +306,11 @@ pub fn slugify(text: &str) -> String {
 
 pub fn compute_series_slug(series_name: &str) -> String {
     let trimmed = series_name.trim();
-    let no_article = LEAD_ARTICLE_RE.replace(trimmed, "");
+    let no_region = REGION_SUFFIX_RE.replace(trimmed, "");
+    let no_article = LEAD_ARTICLE_RE.replace(no_region.trim(), "");
+    let normalized_abbr = INTL_ABBR_RE.replace_all(&no_article, "international");
     let mut base = SCI_FI_RE
-        .replace_all(&no_article, "science fiction")
+        .replace_all(&normalized_abbr, "science fiction")
         .to_string();
 
     if let Some(caps) = MAG_SUFFIX_RE.captures(&base) {
@@ -709,7 +673,14 @@ pub fn parse_ia_item(item: &RawIAItem) -> ParsedIssue {
 
     let first_lang = as_array(item.language.as_ref()).into_iter().next();
     let language = normalize_language(first_lang.as_deref());
-    let topics = extract_topics(item.subject.as_ref(), &collections);
+    let description =
+        clean_and_truncate_description(item.description.as_ref(), MAX_ISSUE_DESCRIPTION_CHARS);
+    let tags = normalize_issue_tags(
+        item.subject.as_ref(),
+        &collections,
+        &title,
+        description.as_deref(),
+    );
 
     ParsedIssue {
         identifier: item.identifier.clone(),
@@ -730,7 +701,10 @@ pub fn parse_ia_item(item: &RawIAItem) -> ParsedIssue {
         ia_collection,
         series_slug,
         series_name,
-        topics,
+        content_type: None,
+        categories: Vec::new(),
+        tags,
+        description,
         language,
         publisher,
     }
@@ -1019,7 +993,7 @@ mod tests {
             language: Some(json!("eng")),
             publisher: Some(json!("Ziff-Davis")),
             subject: Some(json!("Science fiction; Pulp")),
-            collection: Some(json!(["magazine_rack", "pulp_magazine_archive"])),
+            collection: Some(json!(["magazine_rack", "pulpmagazinearchive"])),
             ..Default::default()
         });
         assert_eq!(fant.series_slug, "fantastic");
@@ -1029,9 +1003,7 @@ mod tests {
         assert_eq!(fant.issue_number, Some(1));
         assert_eq!(fant.language.as_deref(), Some("English"));
         assert_eq!(fant.publisher.as_deref(), Some("Ziff-Davis"));
-        assert_eq!(
-            fant.topics,
-            vec!["Pulp Fiction", "Science fiction", "Pulp"]
-        );
+        assert!(fant.tags.contains(&"pulp fiction".to_string()));
+        assert!(fant.tags.contains(&"science fiction".to_string()));
     }
 }

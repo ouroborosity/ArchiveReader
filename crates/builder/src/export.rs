@@ -1,19 +1,27 @@
 use crate::catalog_db::{now_ms, CatalogDb};
+use crate::packs_config::{PackConfig, PacksConfig};
+use archive_core::packs::{
+    catalog_db_filename, SYNC_KEY_PACK_CATEGORIES_JSON, SYNC_KEY_PACK_DEFAULT_INSTALLED,
+    SYNC_KEY_PACK_DESCRIPTION, SYNC_KEY_PACK_ID, SYNC_KEY_PACK_LABEL,
+};
 use chrono::{DateTime, Utc};
 use flate2::write::GzEncoder;
 use flate2::Compression;
-use serde::Serialize;
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CatalogManifest {
+pub struct CatalogPackManifestEntry {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+    pub default_installed: bool,
     pub version: String,
-    pub schema_version: u32,
-    pub built_at: i64,
     pub issue_count: i64,
     pub series_count: i64,
     pub uncompressed_bytes: u64,
@@ -21,36 +29,23 @@ pub struct CatalogManifest {
     pub sha256: String,
     pub file_name: String,
     pub url: String,
+    pub categories: Vec<String>,
 }
 
-pub fn export_catalog_release(
-    db: &CatalogDb,
-    output_dir: Option<PathBuf>,
-    base_url: Option<&str>,
-) -> Result<CatalogManifest, String> {
-    let out_dir = output_dir.unwrap_or_else(|| db.paths.releases_dir.clone());
-    fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogManifest {
+    pub version: String,
+    pub schema_version: u32,
+    pub built_at: i64,
+    pub packs: Vec<CatalogPackManifestEntry>,
+}
 
-    let now = now_ms();
-    let dt = DateTime::<Utc>::from_timestamp_millis(now).unwrap_or_else(Utc::now);
-    let version = dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-
-    db.set_sync_state("catalog_version", &version)
-        .map_err(|e| e.to_string())?;
-    db.set_sync_state("catalog_built_at", &now.to_string())
-        .map_err(|e| e.to_string())?;
-
-    println!("[builder] Compacting catalog.db before export...");
-    let (db_bytes, _, _) = db.compact_database().map_err(|e| e.to_string())?;
-    let (issue_count, series_count) = db.get_catalog_counts().map_err(|e| e.to_string())?;
-
-    let file_name = "catalog.db.gz".to_string();
-    let gz_path = out_dir.join(&file_name);
-    println!("[builder] Compressing to {}...", gz_path.display());
-
+fn gzip_file_and_hash(src_path: &Path, gz_path: &Path) -> Result<(u64, u64, String), String> {
+    let uncompressed_bytes = fs::metadata(src_path).map_err(|e| e.to_string())?.len();
     {
-        let mut src = File::open(&db.paths.catalog_db_path).map_err(|e| e.to_string())?;
-        let dst = File::create(&gz_path).map_err(|e| e.to_string())?;
+        let mut src = File::open(src_path).map_err(|e| e.to_string())?;
+        let dst = File::create(gz_path).map_err(|e| e.to_string())?;
         let mut encoder = GzEncoder::new(dst, Compression::best());
         let mut buf = [0u8; 64 * 1024];
         loop {
@@ -65,7 +60,7 @@ pub fn export_catalog_release(
 
     let mut hasher = Sha256::new();
     {
-        let mut gz_file = File::open(&gz_path).map_err(|e| e.to_string())?;
+        let mut gz_file = File::open(gz_path).map_err(|e| e.to_string())?;
         let mut buf = [0u8; 64 * 1024];
         loop {
             let n = gz_file.read(&mut buf).map_err(|e| e.to_string())?;
@@ -76,35 +71,520 @@ pub fn export_catalog_release(
         }
     }
     let sha256 = hex::encode(hasher.finalize());
-    let compressed_bytes = fs::metadata(&gz_path).map_err(|e| e.to_string())?.len();
+    let compressed_bytes = fs::metadata(gz_path).map_err(|e| e.to_string())?.len();
+    Ok((uncompressed_bytes, compressed_bytes, sha256))
+}
 
-    let url = match base_url.map(|s| s.trim_end_matches('/')) {
-        Some(b) if !b.is_empty() => format!("{b}/{file_name}"),
-        _ => file_name.clone(),
+fn build_single_pack_db(
+    staging: &CatalogDb,
+    pack: &PackConfig,
+    tmp_db_path: &Path,
+    version: &str,
+    built_at: i64,
+) -> Result<(i64, i64), String> {
+    if tmp_db_path.exists() {
+        let _ = fs::remove_file(tmp_db_path);
+    }
+
+    let mut pack_conn = Connection::open(tmp_db_path).map_err(|e| e.to_string())?;
+    pack_conn
+        .execute_batch(
+            "PRAGMA journal_mode = DELETE;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA foreign_keys = ON;
+
+             CREATE TABLE series (
+               id TEXT PRIMARY KEY,
+               name TEXT NOT NULL,
+               sort_name TEXT NOT NULL,
+               ia_collection TEXT,
+               description TEXT,
+               cover_identifier TEXT,
+               issue_count INTEGER NOT NULL DEFAULT 0,
+               first_year INTEGER,
+               last_year INTEGER,
+               cadence TEXT NOT NULL DEFAULT 'auto',
+               timeline_mode TEXT NOT NULL DEFAULT 'auto',
+               wiki_title TEXT,
+               wiki_summary TEXT,
+               wiki_url TEXT,
+               wiki_thumbnail TEXT,
+               wiki_wikidata_id TEXT,
+               wiki_facts_json TEXT,
+               wiki_status TEXT NOT NULL DEFAULT 'pending',
+               wiki_fetched_at INTEGER,
+               content_type TEXT,
+               categories TEXT,
+               tags TEXT,
+               country TEXT,
+               language TEXT,
+               publisher TEXT,
+               total_downloads INTEGER NOT NULL DEFAULT 0,
+               open_issue_count INTEGER NOT NULL DEFAULT 0,
+               updated_at INTEGER NOT NULL
+             );
+
+             CREATE VIRTUAL TABLE series_fts USING fts5(
+               series_id UNINDEXED,
+               name,
+               categories,
+               tags,
+               description,
+               publisher,
+               tokenize='unicode61'
+             );
+
+             CREATE TABLE issues (
+               identifier TEXT PRIMARY KEY,
+               series_id TEXT NOT NULL,
+               title TEXT NOT NULL,
+               raw_date TEXT,
+               pub_year INTEGER,
+               pub_month INTEGER,
+               pub_month_end INTEGER,
+               pub_day INTEGER,
+               volume INTEGER,
+               issue_number INTEGER,
+               issue_number_end INTEGER,
+               is_special INTEGER NOT NULL DEFAULT 0,
+               special_label TEXT,
+               downloads INTEGER NOT NULL DEFAULT 0,
+               access_restricted INTEGER NOT NULL DEFAULT 0,
+               collections_json TEXT NOT NULL DEFAULT '[]',
+               user_override INTEGER NOT NULL DEFAULT 0,
+               tags TEXT,
+               description TEXT,
+               created_at INTEGER NOT NULL,
+               FOREIGN KEY (series_id) REFERENCES series(id) ON DELETE CASCADE
+             );
+
+             CREATE INDEX idx_issues_date ON issues(series_id, pub_year, pub_month);
+
+             CREATE VIRTUAL TABLE issues_fts USING fts5(
+               identifier UNINDEXED,
+               series_id UNINDEXED,
+               title,
+               tags,
+               description,
+               tokenize='unicode61'
+             );
+
+             CREATE TABLE sync_state (
+               key TEXT PRIMARY KEY,
+               value TEXT NOT NULL
+             );",
+        )
+        .map_err(|e| e.to_string())?;
+
+    let mut series_count: i64 = 0;
+    let mut issue_count: i64 = 0;
+
+    let tx = pack_conn.transaction().map_err(|e| e.to_string())?;
+    {
+        let mut src_series = staging
+            .conn
+            .prepare(
+                "SELECT id, name, sort_name, ia_collection, description, cover_identifier,
+                        issue_count, first_year, last_year, cadence, timeline_mode,
+                        wiki_title, wiki_summary, wiki_url, wiki_thumbnail, wiki_wikidata_id,
+                        wiki_facts_json, wiki_status, wiki_fetched_at, content_type, categories,
+                        tags, country, language, publisher, total_downloads, open_issue_count, updated_at
+                 FROM series
+                 WHERE COALESCE(content_type, 'magazines') = ? AND issue_count > 0",
+            )
+            .map_err(|e| e.to_string())?;
+        let mut dst_series = tx
+            .prepare(
+                "INSERT INTO series (
+                   id, name, sort_name, ia_collection, description, cover_identifier,
+                   issue_count, first_year, last_year, cadence, timeline_mode,
+                   wiki_title, wiki_summary, wiki_url, wiki_thumbnail, wiki_wikidata_id,
+                   wiki_facts_json, wiki_status, wiki_fetched_at, content_type, categories,
+                   tags, country, language, publisher, total_downloads, open_issue_count, updated_at
+                 ) VALUES (
+                   ?, ?, ?, ?, ?, ?,
+                   ?, ?, ?, ?, ?,
+                   ?, ?, ?, ?, ?,
+                   ?, ?, ?, ?, ?,
+                   ?, ?, ?, ?, ?, ?, ?
+                 )",
+            )
+            .map_err(|e| e.to_string())?;
+
+        let rows = src_series
+            .query_map([&pack.id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, Option<String>>(5)?,
+                    r.get::<_, i64>(6)?,
+                    r.get::<_, Option<i64>>(7)?,
+                    r.get::<_, Option<i64>>(8)?,
+                    r.get::<_, String>(9)?,
+                    r.get::<_, String>(10)?,
+                    r.get::<_, Option<String>>(11)?,
+                    r.get::<_, Option<String>>(12)?,
+                    r.get::<_, Option<String>>(13)?,
+                    r.get::<_, Option<String>>(14)?,
+                    r.get::<_, Option<String>>(15)?,
+                    r.get::<_, Option<String>>(16)?,
+                    r.get::<_, String>(17)?,
+                    r.get::<_, Option<i64>>(18)?,
+                    r.get::<_, Option<String>>(19)?,
+                    r.get::<_, Option<String>>(20)?,
+                    r.get::<_, Option<String>>(21)?,
+                    r.get::<_, Option<String>>(22)?,
+                    r.get::<_, Option<String>>(23)?,
+                    r.get::<_, Option<String>>(24)?,
+                    r.get::<_, i64>(25)?,
+                    r.get::<_, i64>(26)?,
+                    r.get::<_, i64>(27)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+
+        for row in rows {
+            let v = row.map_err(|e| e.to_string())?;
+            dst_series
+                .execute(params![
+                    v.0, v.1, v.2, v.3, v.4, v.5, v.6, v.7, v.8, v.9, v.10, v.11, v.12, v.13,
+                    v.14, v.15, v.16, v.17, v.18, v.19, v.20, v.21, v.22, v.23, v.24, v.25, v.26,
+                    v.27
+                ])
+                .map_err(|e| e.to_string())?;
+            series_count += 1;
+        }
+    }
+
+    {
+        let mut src_issues = staging
+            .conn
+            .prepare(
+                "SELECT i.identifier, i.series_id, i.title, i.raw_date, i.pub_year, i.pub_month,
+                        i.pub_month_end, i.pub_day, i.volume, i.issue_number, i.issue_number_end,
+                        i.is_special, i.special_label, i.downloads, i.access_restricted,
+                        i.collections_json, i.user_override, i.tags, i.description, i.created_at
+                 FROM issues i
+                 INNER JOIN series s ON s.id = i.series_id
+                 WHERE COALESCE(s.content_type, 'magazines') = ? AND s.issue_count > 0",
+            )
+            .map_err(|e| e.to_string())?;
+        let mut dst_issues = tx
+            .prepare(
+                "INSERT INTO issues (
+                   identifier, series_id, title, raw_date, pub_year, pub_month,
+                   pub_month_end, pub_day, volume, issue_number, issue_number_end,
+                   is_special, special_label, downloads, access_restricted,
+                   collections_json, user_override, tags, description, created_at
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .map_err(|e| e.to_string())?;
+
+        let rows = src_issues
+            .query_map([&pack.id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, Option<i64>>(4)?,
+                    r.get::<_, Option<i64>>(5)?,
+                    r.get::<_, Option<i64>>(6)?,
+                    r.get::<_, Option<i64>>(7)?,
+                    r.get::<_, Option<i64>>(8)?,
+                    r.get::<_, Option<i64>>(9)?,
+                    r.get::<_, Option<i64>>(10)?,
+                    r.get::<_, i64>(11)?,
+                    r.get::<_, Option<String>>(12)?,
+                    r.get::<_, i64>(13)?,
+                    r.get::<_, i64>(14)?,
+                    r.get::<_, String>(15)?,
+                    r.get::<_, i64>(16)?,
+                    r.get::<_, Option<String>>(17)?,
+                    r.get::<_, Option<String>>(18)?,
+                    r.get::<_, i64>(19)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+
+        for row in rows {
+            let v = row.map_err(|e| e.to_string())?;
+            dst_issues
+                .execute(params![
+                    v.0, v.1, v.2, v.3, v.4, v.5, v.6, v.7, v.8, v.9, v.10, v.11, v.12, v.13,
+                    v.14, v.15, v.16, v.17, v.18, v.19
+                ])
+                .map_err(|e| e.to_string())?;
+            issue_count += 1;
+        }
+    }
+
+    tx.execute_batch(
+        "INSERT INTO series_fts (series_id, name, categories, tags, description, publisher)
+         SELECT id, name, COALESCE(categories, ''), COALESCE(tags, ''), COALESCE(description, ''), COALESCE(publisher, '')
+         FROM series;
+         INSERT INTO series_fts(series_fts) VALUES('optimize');
+
+         INSERT INTO issues_fts (identifier, series_id, title, tags, description)
+         SELECT identifier, series_id, title, COALESCE(tags, ''), COALESCE(description, '')
+         FROM issues;
+         INSERT INTO issues_fts(issues_fts) VALUES('optimize');",
+    )
+    .map_err(|e| e.to_string())?;
+
+    let categories_json =
+        serde_json::to_string(&pack.categories).unwrap_or_else(|_| "[\"General\"]".to_string());
+    let default_str = if pack.default_installed {
+        "true"
+    } else {
+        "false"
     };
+    {
+        let mut set_state = tx
+            .prepare("INSERT INTO sync_state (key, value) VALUES (?, ?)")
+            .map_err(|e| e.to_string())?;
+        for (k, v) in [
+            ("catalog_version", version),
+            ("catalog_built_at", &built_at.to_string()),
+            (SYNC_KEY_PACK_ID, pack.id.as_str()),
+            (SYNC_KEY_PACK_LABEL, pack.label.as_str()),
+            (SYNC_KEY_PACK_DESCRIPTION, pack.description.as_str()),
+            (SYNC_KEY_PACK_DEFAULT_INSTALLED, default_str),
+            (SYNC_KEY_PACK_CATEGORIES_JSON, categories_json.as_str()),
+        ] {
+            set_state
+                .execute(params![k, v])
+                .map_err(|e| e.to_string())?;
+        }
+    }
+
+    tx.commit().map_err(|e| e.to_string())?;
+    pack_conn
+        .execute_batch("VACUUM;")
+        .map_err(|e| e.to_string())?;
+    Ok((issue_count, series_count))
+}
+
+pub fn export_catalog_release(
+    db: &CatalogDb,
+    packs_cfg: &PacksConfig,
+    output_dir: Option<PathBuf>,
+    base_url: Option<&str>,
+    pack_filter: Option<&str>,
+) -> Result<CatalogManifest, String> {
+    let out_dir = output_dir.unwrap_or_else(|| db.paths.releases_dir.clone());
+    fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
+
+    let now = now_ms();
+    let dt = DateTime::<Utc>::from_timestamp_millis(now).unwrap_or_else(Utc::now);
+    let version = dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+
+    db.set_sync_state("catalog_version", &version)
+        .map_err(|e| e.to_string())?;
+    db.set_sync_state("catalog_built_at", &now.to_string())
+        .map_err(|e| e.to_string())?;
+
+    let selected_packs: Vec<&PackConfig> = if let Some(pid) = pack_filter {
+        let p = packs_cfg
+            .pack_by_id(pid)
+            .ok_or_else(|| format!("Unknown pack '{pid}' in packs.toml"))?;
+        if !p.export {
+            return Err(format!("Pack '{pid}' has export = false in packs.toml"));
+        }
+        vec![p]
+    } else {
+        packs_cfg.exported_packs()
+    };
+
+    let base = base_url.map(|s| s.trim_end_matches('/'));
+    let mut entries = Vec::with_capacity(selected_packs.len());
+
+    for pack in selected_packs {
+        let db_filename = catalog_db_filename(&pack.id)?;
+        let tmp_db_path = out_dir.join(format!("{db_filename}.tmp"));
+        let gz_filename = format!("{db_filename}.gz");
+        let gz_path = out_dir.join(&gz_filename);
+
+        println!("[builder] Exporting pack '{}'...", pack.id);
+        let (issue_count, series_count) =
+            build_single_pack_db(db, pack, &tmp_db_path, &version, now)?;
+        let (uncompressed_bytes, compressed_bytes, sha256) =
+            gzip_file_and_hash(&tmp_db_path, &gz_path)?;
+        let _ = fs::remove_file(&tmp_db_path);
+
+        let url = match base {
+            Some(b) if !b.is_empty() => format!("{b}/{gz_filename}"),
+            _ => gz_filename.clone(),
+        };
+
+        println!(
+            "[builder]   {} ({} issues / {} series, {:.2} MB gz)",
+            gz_filename,
+            issue_count,
+            series_count,
+            compressed_bytes as f64 / (1024.0 * 1024.0)
+        );
+
+        entries.push(CatalogPackManifestEntry {
+            id: pack.id.clone(),
+            label: pack.label.clone(),
+            description: pack.description.clone(),
+            default_installed: pack.default_installed,
+            version: version.clone(),
+            issue_count,
+            series_count,
+            uncompressed_bytes,
+            compressed_bytes,
+            sha256,
+            file_name: gz_filename,
+            url,
+            categories: pack.categories.clone(),
+        });
+    }
+
+    // Compact staging DB (with FTS tables dropped) and emit catalog-staging.db.gz for CI seeding.
+    println!("[builder] Compacting and compressing staging DB...");
+    db.compact_database().map_err(|e| e.to_string())?;
+    let staging_gz_name = match pack_filter {
+        Some(pid) => format!("catalog-staging-{pid}.db.gz"),
+        None => "catalog-staging.db.gz".to_string(),
+    };
+    let staging_gz_path = out_dir.join(&staging_gz_name);
+    let (_, staging_gz_bytes, _) = gzip_file_and_hash(&db.db_path, &staging_gz_path)?;
+    println!(
+        "[builder]   {} ({:.2} MB gz)",
+        staging_gz_name,
+        staging_gz_bytes as f64 / (1024.0 * 1024.0)
+    );
 
     let manifest = CatalogManifest {
         version,
         schema_version: archive_core::CATALOG_SCHEMA_VERSION,
         built_at: now,
-        issue_count,
-        series_count,
-        uncompressed_bytes: db_bytes,
-        compressed_bytes,
-        sha256,
-        file_name: file_name.clone(),
-        url,
+        packs: entries,
     };
 
     let manifest_path = out_dir.join("catalog-manifest.json");
     let json = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
     fs::write(&manifest_path, json).map_err(|e| e.to_string())?;
-
-    println!(
-        "[builder] Exported {} ({:.1} MB) + catalog-manifest.json",
-        file_name,
-        compressed_bytes as f64 / (1024.0 * 1024.0)
-    );
+    println!("[builder] Exported catalog-manifest.json (schema v{})", manifest.schema_version);
 
     Ok(manifest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use archive_core::paths::AppPaths;
+    use flate2::read::GzDecoder;
+
+    #[test]
+    fn splits_packs_skips_newspapers_builds_fts_and_strips_staging_fts() {
+        let base_dir = std::env::temp_dir().join(format!(
+            "ar_export_packs_{}_{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let paths = AppPaths::from_data_dir(base_dir.clone());
+        let db = CatalogDb::open(paths.clone()).unwrap();
+        let packs_cfg = PacksConfig::load_default().unwrap();
+
+        // Seed 1 magazine, 1 pulp, 1 newspaper.
+        db.conn
+            .execute_batch(
+                "INSERT INTO series (id, name, sort_name, content_type, categories, tags, issue_count, updated_at)
+                 VALUES
+                   ('byte', 'Byte', 'byte', 'magazines', 'Computers & Tech', 'computers, hardware', 1, 0),
+                   ('astounding', 'Astounding', 'astounding', 'pulps', 'Science Fiction', 'science fiction, pulp fiction', 1, 0),
+                   ('diario', 'Diario Oficial', 'diario oficial', 'newspapers', 'General', 'official gazette', 1, 0);
+
+                 INSERT INTO issues (identifier, series_id, title, tags, description, created_at)
+                 VALUES
+                   ('byte-1980', 'byte', 'Byte January 1980', 'computers', 'Microcomputer hardware review', 0),
+                   ('astounding-1950', 'astounding', 'Astounding 1950', 'science fiction, short stories', 'Classic science fiction short story anthology', 0),
+                   ('diario-1990', 'diario', 'Diario Oficial 1990', 'official gazette', 'Daily official gazette', 0);",
+            )
+            .unwrap();
+
+        let out_dir = base_dir.join("out");
+        let manifest = export_catalog_release(
+            &db,
+            &packs_cfg,
+            Some(out_dir.clone()),
+            Some("https://example.com/releases"),
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(manifest.schema_version, 2);
+        assert_eq!(manifest.packs.len(), 6);
+        assert!(manifest.packs.iter().all(|p| p.id != "newspapers"));
+
+        let pulps_entry = manifest.packs.iter().find(|p| p.id == "pulps").unwrap();
+        assert_eq!(pulps_entry.issue_count, 1);
+        assert_eq!(pulps_entry.series_count, 1);
+        assert_eq!(
+            pulps_entry.url,
+            "https://example.com/releases/catalog-pulps.db.gz"
+        );
+
+        // Decompress pulps pack, verify SHA-256, sync_state pack meta, and FTS5 queries.
+        let pulps_gz = out_dir.join(&pulps_entry.file_name);
+        let gz_bytes = fs::read(&pulps_gz).unwrap();
+        let actual_sha = hex::encode(Sha256::digest(&gz_bytes));
+        assert_eq!(actual_sha, pulps_entry.sha256);
+
+        let pulps_db_path = out_dir.join("pulps-check.db");
+        {
+            let mut dec = GzDecoder::new(&gz_bytes[..]);
+            let mut out = File::create(&pulps_db_path).unwrap();
+            std::io::copy(&mut dec, &mut out).unwrap();
+        }
+        let pconn = Connection::open(&pulps_db_path).unwrap();
+        let pack_id: String = pconn
+            .query_row(
+                "SELECT value FROM sync_state WHERE key = ?",
+                [SYNC_KEY_PACK_ID],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(pack_id, "pulps");
+
+        let series_match: String = pconn
+            .query_row(
+                "SELECT series_id FROM series_fts WHERE series_fts MATCH 'science fiction'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(series_match, "astounding");
+
+        let issue_match: String = pconn
+            .query_row(
+                "SELECT identifier FROM issues_fts WHERE issues_fts MATCH 'science fiction short story'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(issue_match, "astounding-1950");
+
+        // Verify staging DB has NO FTS5 tables.
+        let staging_fts_cnt: i64 = db
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('series_fts', 'issues_fts')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(staging_fts_cnt, 0);
+        assert!(out_dir.join("catalog-staging.db.gz").exists());
+
+        drop(pconn);
+        drop(db);
+        let _ = fs::remove_dir_all(&base_dir);
+    }
 }

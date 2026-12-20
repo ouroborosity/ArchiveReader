@@ -1,11 +1,18 @@
+use crate::classify::{classify_series, SeriesClassificationInput, MAX_SERIES_TAGS};
+use crate::packs_config::PacksConfig;
 use crate::parser::parse_ia_item;
 use archive_core::paths::AppPaths;
 use archive_core::types::{IssueRow, ParsedIssue, RawIAItem};
 use regex::Regex;
 use rusqlite::{params, Connection, OptionalExtension};
-use std::collections::{HashMap, HashSet};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
+use std::path::PathBuf;
 use std::sync::LazyLock;
+
+const DEFAULT_ALIASES_TOML: &str = include_str!("../aliases.toml");
+pub const AUTO_MERGE_MIN_SCORE: i32 = 75;
 
 static LEAD_ARTICLE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^(?:the|a|an)\s+").unwrap());
@@ -16,6 +23,7 @@ static STRAGGLER_SUFFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
 pub struct CatalogDb {
     pub conn: Connection,
     pub paths: AppPaths,
+    pub db_path: PathBuf,
 }
 
 #[derive(Debug, Clone)]
@@ -31,9 +39,43 @@ pub struct PackCandidateRow {
 #[derive(Debug, Clone)]
 pub struct SeriesMetadataUpdate {
     pub series_slug: String,
-    pub topics: Vec<String>,
+    pub tags: Vec<String>,
     pub language: Option<String>,
     pub publisher: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackCategoryStats {
+    pub series_count: usize,
+    pub issue_count: usize,
+    pub general_only_series: usize,
+    pub general_fallback_pct: f64,
+    pub categories: BTreeMap<String, usize>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReclassifySummary {
+    pub total_series: usize,
+    pub total_issues: usize,
+    pub packs: BTreeMap<String, PackCategoryStats>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProposedMerge {
+    pub from_id: String,
+    pub to_id: String,
+    pub content_type: String,
+    pub score: i32,
+    pub reasons: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AliasesFile {
+    #[serde(default)]
+    aliases: BTreeMap<String, String>,
 }
 
 pub fn now_ms() -> i64 {
@@ -44,33 +86,80 @@ pub fn to_sort_name(name: &str) -> String {
     LEAD_ARTICLE_RE.replace(name, "").trim().to_lowercase()
 }
 
-pub fn migrate_from_legacy_archive_db(paths: &AppPaths) -> rusqlite::Result<bool> {
-    if paths.catalog_db_path.exists() || !paths.legacy_db_path.exists() {
-        return Ok(false);
+fn levenshtein_bounded(a: &str, b: &str, max_dist: usize) -> Option<usize> {
+    let a_chars: Vec<char> = a.chars().collect();
+    let b_chars: Vec<char> = b.chars().collect();
+    if a_chars.len().abs_diff(b_chars.len()) > max_dist {
+        return None;
+    }
+    let mut prev: Vec<usize> = (0..=b_chars.len()).collect();
+    let mut curr = vec![0usize; b_chars.len() + 1];
+
+    for (i, &ca) in a_chars.iter().enumerate() {
+        curr[0] = i + 1;
+        let mut row_min = curr[0];
+        for (j, &cb) in b_chars.iter().enumerate() {
+            let cost = if ca == cb { 0 } else { 1 };
+            curr[j + 1] = (prev[j + 1] + 1)
+                .min(curr[j] + 1)
+                .min(prev[j] + cost);
+            if curr[j + 1] < row_min {
+                row_min = curr[j + 1];
+            }
+        }
+        if row_min > max_dist {
+            return None;
+        }
+        std::mem::swap(&mut prev, &mut curr);
     }
 
-    if let Ok(legacy) = Connection::open(&paths.legacy_db_path) {
-        let _ = legacy.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    let dist = prev[b_chars.len()];
+    if dist <= max_dist {
+        Some(dist)
+    } else {
+        None
     }
+}
 
-    fs::copy(&paths.legacy_db_path, &paths.catalog_db_path)
-        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+fn table_has_column(conn: &Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
+    for row in rows {
+        if row? == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
 
-    let migrated = Connection::open(&paths.catalog_db_path)?;
-    migrated.execute_batch(
-        "PRAGMA journal_mode = WAL;
-         PRAGMA busy_timeout = 10000;
-         DROP TABLE IF EXISTS reading_progress;",
-    )?;
-    Ok(true)
+fn ensure_v2_columns(conn: &Connection) -> rusqlite::Result<()> {
+    for (table, col, col_type) in [
+        ("series", "content_type", "TEXT"),
+        ("series", "categories", "TEXT"),
+        ("series", "tags", "TEXT"),
+        ("issues", "tags", "TEXT"),
+        ("issues", "description", "TEXT"),
+    ] {
+        if !table_has_column(conn, table, col)? {
+            conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {col} {col_type};"))?;
+        }
+    }
+    Ok(())
 }
 
 impl CatalogDb {
     pub fn open(paths: AppPaths) -> rusqlite::Result<Self> {
-        let _ = paths.ensure_dirs();
-        let _ = migrate_from_legacy_archive_db(&paths);
+        let db_path = paths.staging_db_path();
+        Self::open_at(paths, db_path)
+    }
 
-        let conn = Connection::open(&paths.catalog_db_path)?;
+    pub fn open_at(paths: AppPaths, db_path: PathBuf) -> rusqlite::Result<Self> {
+        let _ = paths.ensure_dirs();
+        if let Some(parent) = db_path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+
+        let conn = Connection::open(&db_path)?;
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
@@ -97,20 +186,15 @@ impl CatalogDb {
                wiki_facts_json TEXT,
                wiki_status TEXT NOT NULL DEFAULT 'pending',
                wiki_fetched_at INTEGER,
-               topics TEXT,
+               content_type TEXT,
+               categories TEXT,
+               tags TEXT,
                country TEXT,
                language TEXT,
                publisher TEXT,
                total_downloads INTEGER NOT NULL DEFAULT 0,
                open_issue_count INTEGER NOT NULL DEFAULT 0,
                updated_at INTEGER NOT NULL
-             );
-
-             CREATE VIRTUAL TABLE IF NOT EXISTS series_fts USING fts5(
-               series_id UNINDEXED,
-               name,
-               description,
-               tokenize='unicode61'
              );
 
              CREATE TABLE IF NOT EXISTS issues (
@@ -131,6 +215,8 @@ impl CatalogDb {
                access_restricted INTEGER NOT NULL DEFAULT 0,
                collections_json TEXT NOT NULL DEFAULT '[]',
                user_override INTEGER NOT NULL DEFAULT 0,
+               tags TEXT,
+               description TEXT,
                created_at INTEGER NOT NULL,
                FOREIGN KEY (series_id) REFERENCES series(id) ON DELETE CASCADE
              );
@@ -155,7 +241,13 @@ impl CatalogDb {
              );",
         )?;
 
-        Ok(Self { conn, paths })
+        ensure_v2_columns(&conn)?;
+
+        Ok(Self {
+            conn,
+            paths,
+            db_path,
+        })
     }
 
     pub fn get_sync_state(&self, key: &str) -> rusqlite::Result<Option<String>> {
@@ -190,10 +282,8 @@ impl CatalogDb {
     }
 
     pub fn get_db_size_bytes(&self) -> (u64, u64, u64) {
-        let db_bytes = fs::metadata(&self.paths.catalog_db_path)
-            .map(|m| m.len())
-            .unwrap_or(0);
-        let wal_path = format!("{}-wal", self.paths.catalog_db_path.display());
+        let db_bytes = fs::metadata(&self.db_path).map(|m| m.len()).unwrap_or(0);
+        let wal_path = format!("{}-wal", self.db_path.display());
         let wal_bytes = fs::metadata(wal_path).map(|m| m.len()).unwrap_or(0);
         (db_bytes, wal_bytes, db_bytes + wal_bytes)
     }
@@ -211,6 +301,49 @@ impl CatalogDb {
         Ok(map)
     }
 
+    pub fn seed_aliases_from_toml(&mut self) -> rusqlite::Result<usize> {
+        let parsed: AliasesFile = toml::from_str(DEFAULT_ALIASES_TOML)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+        self.apply_aliases_map(&parsed.aliases)
+    }
+
+    pub fn apply_aliases_map(&mut self, aliases: &BTreeMap<String, String>) -> rusqlite::Result<usize> {
+        if aliases.is_empty() {
+            return Ok(0);
+        }
+        let now = now_ms();
+        let mut reassigned = 0usize;
+        let tx = self.conn.transaction()?;
+        {
+            let mut upsert_alias = tx.prepare(
+                "INSERT INTO series_aliases (alias_slug, target_series_id, created_at)
+                 VALUES (?, ?, ?)
+                 ON CONFLICT(alias_slug) DO UPDATE SET
+                   target_series_id = excluded.target_series_id",
+            )?;
+            let mut series_exists = tx.prepare("SELECT 1 FROM series WHERE id = ?")?;
+            let mut move_issues =
+                tx.prepare("UPDATE issues SET series_id = ? WHERE series_id = ?")?;
+
+            for (alias_slug, target_id) in aliases {
+                if alias_slug == target_id {
+                    continue;
+                }
+                upsert_alias.execute(params![alias_slug, target_id, now])?;
+
+                let target_present: bool = series_exists
+                    .query_row([target_id], |_| Ok(true))
+                    .optional()?
+                    .unwrap_or(false);
+                if target_present {
+                    reassigned += move_issues.execute(params![target_id, alias_slug])?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(reassigned)
+    }
+
     pub fn apply_series_metadata_batch(
         &mut self,
         updates: &[SeriesMetadataUpdate],
@@ -221,8 +354,8 @@ impl CatalogDb {
         let alias_map = self.load_alias_map()?;
 
         struct Agg {
-            topics: Vec<String>,
-            topics_set: HashSet<String>,
+            tags: Vec<String>,
+            tags_set: HashSet<String>,
             language: Option<String>,
             publisher: Option<String>,
         }
@@ -234,14 +367,14 @@ impl CatalogDb {
                 .cloned()
                 .unwrap_or_else(|| u.series_slug.clone());
             let entry = agg.entry(target_id).or_insert_with(|| Agg {
-                topics: Vec::new(),
-                topics_set: HashSet::new(),
+                tags: Vec::new(),
+                tags_set: HashSet::new(),
                 language: None,
                 publisher: None,
             });
-            for t in &u.topics {
-                if entry.topics.len() < 5 && entry.topics_set.insert(t.clone()) {
-                    entry.topics.push(t.clone());
+            for t in &u.tags {
+                if entry.tags.len() < MAX_SERIES_TAGS && entry.tags_set.insert(t.clone()) {
+                    entry.tags.push(t.clone());
                 }
             }
             if entry.language.is_none() {
@@ -257,26 +390,21 @@ impl CatalogDb {
         {
             let mut stmt = tx.prepare(
                 "UPDATE series SET
-                   topics = COALESCE(NULLIF(topics, ''), ?),
+                   tags = COALESCE(NULLIF(tags, ''), ?),
                    language = COALESCE(NULLIF(language, ''), ?),
                    publisher = COALESCE(NULLIF(publisher, ''), ?)
                  WHERE id = ?",
             )?;
             for (id, meta) in agg {
-                let topics_str = if meta.topics.is_empty() {
+                let tags_str = if meta.tags.is_empty() {
                     None
                 } else {
-                    Some(meta.topics.join(", "))
+                    Some(meta.tags.join(", "))
                 };
-                if topics_str.is_none() && meta.language.is_none() && meta.publisher.is_none() {
+                if tags_str.is_none() && meta.language.is_none() && meta.publisher.is_none() {
                     continue;
                 }
-                let changes = stmt.execute(params![
-                    topics_str,
-                    meta.language,
-                    meta.publisher,
-                    id
-                ])?;
+                let changes = stmt.execute(params![tags_str, meta.language, meta.publisher, id])?;
                 touched += changes;
             }
         }
@@ -300,14 +428,14 @@ impl CatalogDb {
                 "INSERT INTO issues (
                    identifier, series_id, title, raw_date, pub_year, pub_month, pub_month_end, pub_day,
                    volume, issue_number, issue_number_end, is_special, special_label,
-                   downloads, access_restricted, collections_json, user_override, created_at
-                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)",
+                   downloads, access_restricted, collections_json, user_override, tags, description, created_at
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)",
             )?;
             let mut update_auto_stmt = tx.prepare(
                 "UPDATE issues SET
                    series_id = ?, title = ?, raw_date = ?, pub_year = ?, pub_month = ?, pub_month_end = ?, pub_day = ?,
                    volume = ?, issue_number = ?, issue_number_end = ?, is_special = ?, special_label = ?,
-                   downloads = ?, access_restricted = ?, collections_json = ?
+                   downloads = ?, access_restricted = ?, collections_json = ?, tags = ?, description = ?
                  WHERE identifier = ? AND user_override = 0",
             )?;
             let mut update_dl_stmt = tx.prepare(
@@ -332,10 +460,17 @@ impl CatalogDb {
                     .query_row([&item.identifier], |r| r.get(0))
                     .optional()?;
 
-                let collections_json = if let Some(ref col) = item.ia_collection {
+                let collections_json = if !item.collections.is_empty() {
+                    serde_json::to_string(&item.collections).unwrap_or_else(|_| "[]".to_string())
+                } else if let Some(ref col) = item.ia_collection {
                     serde_json::to_string(&vec![col]).unwrap_or_else(|_| "[]".to_string())
                 } else {
                     "[]".to_string()
+                };
+                let tags_str = if item.tags.is_empty() {
+                    None
+                } else {
+                    Some(item.tags.join(", "))
                 };
                 let restricted_int: i64 = if item.access_restricted { 1 } else { 0 };
                 let special_int: i64 = if item.is_special { 1 } else { 0 };
@@ -359,6 +494,8 @@ impl CatalogDb {
                             item.downloads,
                             restricted_int,
                             collections_json,
+                            tags_str,
+                            item.description,
                             now
                         ])?;
                     }
@@ -386,6 +523,8 @@ impl CatalogDb {
                             item.downloads,
                             restricted_int,
                             collections_json,
+                            tags_str,
+                            item.description,
                             item.identifier
                         ])?;
                     }
@@ -398,7 +537,7 @@ impl CatalogDb {
             .iter()
             .map(|p| SeriesMetadataUpdate {
                 series_slug: p.series_slug.clone(),
-                topics: p.topics.clone(),
+                tags: p.tags.clone(),
                 language: p.language.clone(),
                 publisher: p.publisher.clone(),
             })
@@ -451,85 +590,398 @@ impl CatalogDb {
                  ORDER BY i.access_restricted ASC, (i.pub_year IS NULL) ASC, i.downloads DESC
                  LIMIT 1
                )
-             WHERE issue_count > 0 AND cover_identifier IS NULL;
-
-             DELETE FROM series_fts;
-             INSERT INTO series_fts (series_id, name, description)
-             SELECT id, name, TRIM(COALESCE(description, '') || ' ' || COALESCE(topics, '') || ' ' || COALESCE(publisher, ''))
-             FROM series WHERE issue_count > 0;
-             INSERT INTO series_fts(series_fts) VALUES('optimize');",
+             WHERE issue_count > 0 AND cover_identifier IS NULL;",
         )?;
 
         tx.commit()?;
         Ok(())
     }
 
-    pub fn fold_obvious_stragglers(&mut self) -> rusqlite::Result<usize> {
-        let major_set: HashSet<String> = {
+    pub fn reclassify_all_series(&mut self, packs: &PacksConfig) -> rusqlite::Result<ReclassifySummary> {
+        let series_rows: Vec<(String, String, Option<String>)> = {
             let mut stmt = self
                 .conn
-                .prepare("SELECT id FROM series WHERE issue_count >= 5")?;
-            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
-            let mut set = HashSet::new();
-            for r in rows {
-                set.insert(r?);
-            }
-            set
-        };
-        if major_set.is_empty() {
-            return Ok(0);
-        }
-
-        let small_rows: Vec<String> = {
-            let mut stmt = self
-                .conn
-                .prepare("SELECT id FROM series WHERE issue_count BETWEEN 1 AND 2")?;
-            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+                .prepare("SELECT id, name, ia_collection FROM series WHERE issue_count > 0")?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
             rows.collect::<Result<Vec<_>, _>>()?
         };
 
-        let mut moves: Vec<(String, String)> = Vec::new();
-        for id in small_rows {
-            let parts: Vec<&str> = id.split('-').collect();
-            if parts.len() < 2 {
-                continue;
+        let mut inputs: HashMap<String, SeriesClassificationInput> =
+            HashMap::with_capacity(series_rows.len());
+        for (id, name, ia_col) in series_rows {
+            let mut collections = HashMap::new();
+            if let Some(col) = ia_col {
+                let c = col.to_lowercase();
+                if !c.is_empty() {
+                    *collections.entry(c).or_insert(0) += 1;
+                }
             }
-            for cut in (1..parts.len()).rev() {
-                let prefix = parts[..cut].join("-");
-                if !major_set.contains(&prefix) {
+            inputs.insert(
+                id,
+                SeriesClassificationInput {
+                    series_name: name,
+                    collections,
+                    ..Default::default()
+                },
+            );
+        }
+
+        {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT series_id, title, collections_json, tags, description FROM issues")?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                ))
+            })?;
+            for row in rows {
+                let (series_id, title, cols_json, tags_opt, desc_opt) = row?;
+                let Some(entry) = inputs.get_mut(&series_id) else {
                     continue;
+                };
+                entry.issue_count += 1;
+                if let Ok(cols) = serde_json::from_str::<Vec<String>>(&cols_json) {
+                    for c in cols {
+                        let lc = c.to_lowercase();
+                        if !lc.is_empty() {
+                            *entry.collections.entry(lc).or_insert(0) += 1;
+                        }
+                    }
                 }
-                let suffix = parts[cut..].join("-");
-                if STRAGGLER_SUFFIX_RE.is_match(&suffix) {
-                    moves.push((id.clone(), prefix));
-                    break;
+                if let Some(tags_str) = tags_opt {
+                    for t in tags_str.split(',') {
+                        let lt = t.trim().to_lowercase();
+                        if !lt.is_empty() {
+                            *entry.tags.entry(lt).or_insert(0) += 1;
+                        }
+                    }
+                }
+                if entry.sample_titles.len() < 8 {
+                    entry.sample_titles.push(title);
+                }
+                if entry.sample_descriptions.len() < 5 {
+                    if let Some(desc) = desc_opt {
+                        if !desc.is_empty() {
+                            entry.sample_descriptions.push(desc);
+                        }
+                    }
                 }
             }
         }
 
-        if moves.is_empty() {
-            return Ok(0);
-        }
+        let mut summary = ReclassifySummary {
+            total_series: 0,
+            total_issues: 0,
+            packs: BTreeMap::new(),
+        };
 
-        let move_count = moves.len();
         let tx = self.conn.transaction()?;
         {
-            let mut stmt = tx.prepare("UPDATE issues SET series_id = ? WHERE series_id = ?")?;
-            for (from, to) in moves {
-                stmt.execute(params![to, from])?;
+            let mut update_stmt = tx.prepare(
+                "UPDATE series SET content_type = ?, categories = ?, tags = ? WHERE id = ?",
+            )?;
+            for (series_id, input) in inputs {
+                let (content_type, categories) = classify_series(&input, packs);
+
+                let mut tag_counts: Vec<(&String, &usize)> = input.tags.iter().collect();
+                tag_counts.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+                let top_tags: Vec<String> = tag_counts
+                    .into_iter()
+                    .take(MAX_SERIES_TAGS)
+                    .map(|(t, _)| t.clone())
+                    .collect();
+
+                let cats_str = categories.join(", ");
+                let tags_str = if top_tags.is_empty() {
+                    None
+                } else {
+                    Some(top_tags.join(", "))
+                };
+
+                update_stmt.execute(params![content_type, cats_str, tags_str, series_id])?;
+
+                summary.total_series += 1;
+                summary.total_issues += input.issue_count;
+
+                let pstat = summary
+                    .packs
+                    .entry(content_type)
+                    .or_insert_with(|| PackCategoryStats {
+                        series_count: 0,
+                        issue_count: 0,
+                        general_only_series: 0,
+                        general_fallback_pct: 0.0,
+                        categories: BTreeMap::new(),
+                    });
+                pstat.series_count += 1;
+                pstat.issue_count += input.issue_count;
+                if categories.len() == 1 && categories[0].eq_ignore_ascii_case("General") {
+                    pstat.general_only_series += 1;
+                }
+                for c in categories {
+                    *pstat.categories.entry(c).or_insert(0) += 1;
+                }
             }
         }
         tx.commit()?;
 
+        for pstat in summary.packs.values_mut() {
+            if pstat.series_count > 0 {
+                let pct = (pstat.general_only_series as f64 / pstat.series_count as f64) * 100.0;
+                pstat.general_fallback_pct = (pct * 100.0).round() / 100.0;
+            }
+        }
+
+        Ok(summary)
+    }
+
+    pub fn propose_straggler_merges(&self, min_score: i32) -> rusqlite::Result<Vec<ProposedMerge>> {
+        #[derive(Clone)]
+        struct SeriesBrief {
+            id: String,
+            content_type: String,
+            language: Option<String>,
+            publisher: Option<String>,
+            issue_count: i64,
+        }
+
+        let all_series: Vec<SeriesBrief> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, COALESCE(content_type, 'magazines'), language, publisher, issue_count
+                 FROM series WHERE issue_count > 0",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok(SeriesBrief {
+                    id: r.get(0)?,
+                    content_type: r.get(1)?,
+                    language: r.get(2)?,
+                    publisher: r.get(3)?,
+                    issue_count: r.get(4)?,
+                })
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+
+        let mut majors_by_type: HashMap<String, HashMap<String, SeriesBrief>> = HashMap::new();
+        let mut majors_by_type_first: HashMap<(String, char), Vec<SeriesBrief>> = HashMap::new();
+        let mut small_rows: Vec<SeriesBrief> = Vec::new();
+
+        for s in all_series {
+            if s.issue_count >= 5 {
+                if let Some(first) = s.id.chars().next() {
+                    majors_by_type_first
+                        .entry((s.content_type.clone(), first))
+                        .or_default()
+                        .push(s.clone());
+                }
+                majors_by_type
+                    .entry(s.content_type.clone())
+                    .or_default()
+                    .insert(s.id.clone(), s);
+            } else if (1..=3).contains(&s.issue_count) {
+                small_rows.push(s);
+            }
+        }
+
+        if majors_by_type.is_empty() || small_rows.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        // Load `(year, month, issue_number)` tuples for collision detection.
+        let mut issue_keys: HashMap<String, HashSet<(Option<i64>, Option<i64>, Option<i64>)>> =
+            HashMap::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT series_id, pub_year, pub_month, issue_number FROM issues")?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<i64>>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                    r.get::<_, Option<i64>>(3)?,
+                ))
+            })?;
+            for row in rows {
+                let (sid, y, m, n) = row?;
+                if y.is_some() || n.is_some() {
+                    issue_keys.entry(sid).or_default().insert((y, m, n));
+                }
+            }
+        }
+
+        let mut proposals: Vec<ProposedMerge> = Vec::new();
+        for small in small_rows {
+            // Skip pure-numeric slugs like "01-01" or "2006-02".
+            if !small.id.chars().any(|c| c.is_ascii_alphabetic()) {
+                continue;
+            }
+            let Some(majors) = majors_by_type.get(&small.content_type) else {
+                continue;
+            };
+
+            let mut best: Option<(SeriesBrief, i32, Vec<String>)> = None;
+            let parts: Vec<&str> = small.id.split('-').collect();
+
+            if parts.len() >= 2 {
+                for cut in (1..parts.len()).rev() {
+                    let prefix = parts[..cut].join("-");
+                    if !prefix.chars().any(|c| c.is_ascii_alphabetic()) {
+                        continue;
+                    }
+                    let Some(target) = majors.get(&prefix) else {
+                        continue;
+                    };
+                    let suffix = parts[cut..].join("-");
+                    let (base_score, label) = if STRAGGLER_SUFFIX_RE.is_match(&suffix) {
+                        (60, format!("prefix+suffix({suffix})"))
+                    } else if parts.len() - cut == 1 && suffix.len() <= 6 {
+                        (35, format!("prefix+short({suffix})"))
+                    } else {
+                        continue;
+                    };
+                    let (score, reasons) =
+                        score_pair(&small, target, base_score, label, &issue_keys);
+                    if best.as_ref().is_none_or(|b| score > b.1) {
+                        best = Some((target.clone(), score, reasons));
+                    }
+                    break;
+                }
+            }
+
+            if best.as_ref().is_none_or(|b| b.1 < min_score) && small.id.len() >= 10 {
+                let small_digits: String = small.id.chars().filter(|c| c.is_ascii_digit()).collect();
+                if let Some(first) = small.id.chars().next() {
+                    if let Some(bucket) =
+                        majors_by_type_first.get(&(small.content_type.clone(), first))
+                    {
+                        for target in bucket {
+                            if target.id == small.id || target.id.len() < 10 {
+                                continue;
+                            }
+                            if !target.id.chars().any(|c| c.is_ascii_alphabetic()) {
+                                continue;
+                            }
+                            // Never Levenshtein-merge slugs with different digits (e.g. 1984 vs 1994, 2015 vs 2016).
+                            let target_digits: String =
+                                target.id.chars().filter(|c| c.is_ascii_digit()).collect();
+                            if small_digits != target_digits {
+                                continue;
+                            }
+                            if let Some(dist) = levenshtein_bounded(&small.id, &target.id, 2) {
+                                let base = if dist == 1 { 45 } else { 35 };
+                                let (score, reasons) = score_pair(
+                                    &small,
+                                    target,
+                                    base,
+                                    format!("levenshtein({dist})"),
+                                    &issue_keys,
+                                );
+                                if best.as_ref().is_none_or(|b| score > b.1) {
+                                    best = Some((target.clone(), score, reasons));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if let Some((target, score, reasons)) = best {
+                if score >= min_score {
+                    proposals.push(ProposedMerge {
+                        from_id: small.id,
+                        to_id: target.id,
+                        content_type: small.content_type,
+                        score,
+                        reasons,
+                    });
+                }
+            }
+        }
+
+        fn score_pair(
+            small: &SeriesBrief,
+            target: &SeriesBrief,
+            base: i32,
+            base_reason: String,
+            issue_keys: &HashMap<String, HashSet<(Option<i64>, Option<i64>, Option<i64>)>>,
+        ) -> (i32, Vec<String>) {
+            let mut score = base;
+            let mut reasons = vec![base_reason];
+
+            if let (Some(sl), Some(tl)) = (&small.language, &target.language) {
+                if sl.eq_ignore_ascii_case(tl) {
+                    score += 15;
+                    reasons.push("same_language(+15)".to_string());
+                } else {
+                    score -= 50;
+                    reasons.push(format!("language_conflict({sl}!={tl},-50)"));
+                }
+            }
+
+            if let (Some(sp), Some(tp)) = (&small.publisher, &target.publisher) {
+                if !sp.trim().is_empty() && sp.eq_ignore_ascii_case(tp) {
+                    score += 20;
+                    reasons.push("same_publisher(+20)".to_string());
+                }
+            }
+
+            if let (Some(sk), Some(tk)) = (issue_keys.get(&small.id), issue_keys.get(&target.id)) {
+                let collides = sk.iter().any(|k| tk.contains(k));
+                if collides {
+                    score -= 25;
+                    reasons.push("issue_collision(-25)".to_string());
+                } else {
+                    score += 10;
+                    reasons.push("non_colliding_range(+10)".to_string());
+                }
+            }
+
+            (score, reasons)
+        }
+
+        proposals.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.from_id.cmp(&b.from_id)));
+        Ok(proposals)
+    }
+
+    pub fn fold_obvious_stragglers(&mut self) -> rusqlite::Result<usize> {
+        let alias_moves = self.seed_aliases_from_toml()?;
+        if alias_moves > 0 {
+            self.refresh_all_series_stats()?;
+            println!("[builder] Applied {alias_moves} issue move(s) from aliases.toml.");
+        }
+
+        let proposals = self.propose_straggler_merges(AUTO_MERGE_MIN_SCORE)?;
+        if proposals.is_empty() {
+            println!("[builder] Auto-merged 0 straggler series.");
+            return Ok(0);
+        }
+
+        let move_count = proposals.len();
+        let tx = self.conn.transaction()?;
+        {
+            let mut stmt = tx.prepare("UPDATE issues SET series_id = ? WHERE series_id = ?")?;
+            for m in &proposals {
+                stmt.execute(params![m.to_id, m.from_id])?;
+            }
+        }
+        tx.commit()?;
+
+        println!("[builder] Auto-merged {move_count} straggler series (min_score={AUTO_MERGE_MIN_SCORE}).");
         self.refresh_all_series_stats()?;
         Ok(move_count)
     }
 
-    pub fn reorganize_catalog(&mut self) -> rusqlite::Result<(usize, i64)> {
+    pub fn reorganize_catalog(&mut self, packs: &PacksConfig) -> rusqlite::Result<(usize, i64)> {
         let rows: Vec<IssueRow> = {
-            let mut stmt = self
-                .conn
-                .prepare("SELECT identifier, series_id, title, raw_date, pub_year, pub_month, pub_month_end, pub_day, volume, issue_number, issue_number_end, is_special, special_label, downloads, access_restricted, collections_json, user_override, created_at FROM issues WHERE user_override = 0")?;
+            let mut stmt = self.conn.prepare(
+                "SELECT identifier, series_id, title, raw_date, pub_year, pub_month, pub_month_end, pub_day, volume, issue_number, issue_number_end, is_special, special_label, downloads, access_restricted, collections_json, user_override, tags, description, created_at FROM issues WHERE user_override = 0",
+            )?;
             let mapped = stmt.query_map([], |r| {
                 Ok(IssueRow {
                     identifier: r.get(0)?,
@@ -549,7 +1001,9 @@ impl CatalogDb {
                     access_restricted: r.get(14)?,
                     collections_json: r.get(15)?,
                     user_override: r.get(16)?,
-                    created_at: r.get(17)?,
+                    tags: r.get(17)?,
+                    description: r.get(18)?,
+                    created_at: r.get(19)?,
                 })
             })?;
             mapped.collect::<Result<Vec<_>, _>>()?
@@ -560,7 +1014,10 @@ impl CatalogDb {
             .map(|r| {
                 let cols: serde_json::Value =
                     serde_json::from_str(&r.collections_json).unwrap_or(serde_json::json!([]));
-                parse_ia_item(&RawIAItem {
+                let subject_val = r.tags.as_deref().map(|t| {
+                    serde_json::Value::String(t.split(',').map(str::trim).collect::<Vec<_>>().join("; "))
+                });
+                let mut item = parse_ia_item(&RawIAItem {
                     identifier: r.identifier.clone(),
                     title: Some(serde_json::Value::String(r.title.clone())),
                     date: r.raw_date.clone().map(serde_json::Value::String),
@@ -573,8 +1030,14 @@ impl CatalogDb {
                             "false".to_string()
                         },
                     )),
+                    subject: subject_val,
+                    description: r.description.clone().map(serde_json::Value::String),
                     ..Default::default()
-                })
+                });
+                if item.description.is_none() {
+                    item.description = r.description.clone();
+                }
+                item
             })
             .collect();
 
@@ -582,8 +1045,13 @@ impl CatalogDb {
             self.upsert_issues(&parsed)?;
         }
         self.refresh_all_series_stats()?;
-        self.fold_obvious_stragglers()?;
-        self.conn.execute("DELETE FROM series WHERE issue_count = 0", [])?;
+        self.reclassify_all_series(packs)?;
+        let merged = self.fold_obvious_stragglers()?;
+        self.conn
+            .execute("DELETE FROM series WHERE issue_count = 0", [])?;
+        if merged > 0 {
+            self.reclassify_all_series(packs)?;
+        }
 
         let series_count: i64 =
             self.conn
@@ -591,10 +1059,13 @@ impl CatalogDb {
         Ok((parsed.len(), series_count))
     }
 
+    /// Compacts the staging DB and removes any FTS5 tables so `catalog-staging.db.gz`
+    /// stays well below GitHub's 2 GB per-asset limit.
     pub fn compact_database(&self) -> rusqlite::Result<(u64, u64, u64)> {
         self.conn.execute_batch(
-            "DROP INDEX IF EXISTS idx_issues_series;
-             INSERT INTO series_fts(series_fts) VALUES('optimize');
+            "DROP TABLE IF EXISTS series_fts;
+             DROP TABLE IF EXISTS issues_fts;
+             DROP INDEX IF EXISTS idx_issues_series;
              VACUUM;
              PRAGMA wal_checkpoint(TRUNCATE);",
         )?;
@@ -730,7 +1201,7 @@ impl CatalogDb {
         let checked_clause = if force {
             ""
         } else {
-            "AND i.identifier NOT IN (SELECT identifier FROM unpacked_packs)"
+            "AND NOT EXISTS (SELECT 1 FROM unpacked_packs u WHERE u.identifier = i.identifier)"
         };
         let limit_clause = match limit {
             Some(l) if l > 0 => format!("LIMIT {l}"),
@@ -742,15 +1213,7 @@ impl CatalogDb {
              FROM issues i
              LEFT JOIN series s ON s.id = i.series_id
              WHERE i.identifier NOT LIKE '%/%'
-               AND (
-                 i.collections_json LIKE '%magazine_packs%'
-                 OR (s.ia_collection = 'magazine_packs' AND (i.pub_month IS NULL OR s.issue_count <= 5))
-                 OR lower(i.title) LIKE '%collection%'
-                 OR lower(i.title) LIKE '%archive%'
-                 OR lower(i.title) LIKE '%pack%'
-                 OR lower(i.title) LIKE '%complete%'
-                 OR lower(i.title) LIKE '%bundle%'
-               )
+               AND COALESCE(s.content_type, '') != 'newspapers'
                {checked_clause}
              ORDER BY i.downloads DESC
              {limit_clause}"
@@ -811,6 +1274,7 @@ mod tests {
     #[test]
     fn prunes_removed_top_level_and_composite_issues_and_stale_packs() {
         let (base_dir, mut db) = temp_catalog_db("ar_catalog_prune");
+        let packs = PacksConfig::load_default().unwrap();
 
         seed_issue(&db, "keep-top", "mag-a", "Mag A", "Mag A #1");
         seed_issue(&db, "removed-top", "mag-a", "Mag A", "Mag A #2");
@@ -872,7 +1336,7 @@ mod tests {
         };
         assert_eq!(remaining_packs, vec!["keep-pack"]);
 
-        db.reorganize_catalog().unwrap();
+        db.reorganize_catalog(&packs).unwrap();
         let new_cover_a: Option<String> = db
             .conn
             .query_row(
@@ -890,6 +1354,89 @@ mod tests {
             })
             .unwrap();
         assert_eq!(mag_c_count, 0);
+
+        drop(db);
+        let _ = fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn get_pack_candidates_returns_untagged_top_level_non_newspapers_by_downloads() {
+        let (base_dir, db) = temp_catalog_db("ar_pack_candidates");
+
+        seed_issue(&db, "the-captain_202505", "the-captain", "The Captain", "The Captain May 2025");
+        seed_issue(&db, "low-dl", "other-mag", "Other Mag", "Other Mag 1");
+        seed_issue(&db, "already-checked", "checked-mag", "Checked Mag", "Checked Mag 1");
+        seed_issue(&db, "composite-pack/sub_1", "comp-mag", "Comp Mag", "Comp Mag 1");
+        seed_issue(&db, "paper-1", "daily-paper", "Daily Paper", "Daily Paper 1990");
+
+        db.conn
+            .execute("UPDATE issues SET downloads = 500 WHERE identifier = 'the-captain_202505'", [])
+            .unwrap();
+        db.conn
+            .execute("UPDATE issues SET downloads = 50 WHERE identifier = 'low-dl'", [])
+            .unwrap();
+        db.conn
+            .execute("UPDATE issues SET downloads = 999 WHERE identifier = 'already-checked'", [])
+            .unwrap();
+        db.conn
+            .execute("UPDATE issues SET downloads = 1000 WHERE identifier = 'paper-1'", [])
+            .unwrap();
+        db.conn
+            .execute("UPDATE series SET content_type = 'newspapers' WHERE id = 'daily-paper'", [])
+            .unwrap();
+        db.mark_pack_checked("already-checked", 1).unwrap();
+
+        let candidates = db.get_pack_candidates(None, Some(10), false).unwrap();
+        let ids: Vec<&str> = candidates.iter().map(|c| c.identifier.as_str()).collect();
+        assert_eq!(ids, vec!["the-captain_202505", "low-dl"]);
+
+        drop(db);
+        let _ = fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn seeds_aliases_before_scored_straggler_merging() {
+        let (base_dir, mut db) = temp_catalog_db("ar_merge_scoring");
+
+        // Canonical target with >= 5 issues.
+        for i in 1..=5 {
+            seed_issue(&db, &format!("pc-mag-{i}"), "pc-magazine", "PC Magazine", &format!("PC Magazine #{i}"));
+        }
+        // Known alias slug from aliases.toml.
+        seed_issue(&db, "alias-1", "pc-mag", "PC Mag", "PC Mag #99");
+        // Straggler matching prefix + suffix and same language/content_type.
+        seed_issue(&db, "straggler-1", "pc-magazine-uk", "PC Magazine UK", "PC Magazine UK #1");
+        // Conflicting language should NOT be auto-merged.
+        seed_issue(&db, "conflict-1", "pc-magazine-fr", "PC Magazine FR", "PC Magazine FR #1");
+
+        db.conn
+            .execute("UPDATE series SET content_type = 'magazines', language = 'English' WHERE id IN ('pc-magazine', 'pc-mag', 'pc-magazine-uk')", [])
+            .unwrap();
+        db.conn
+            .execute("UPDATE series SET content_type = 'magazines', language = 'French' WHERE id = 'pc-magazine-fr'", [])
+            .unwrap();
+        db.refresh_all_series_stats().unwrap();
+
+        let merged = db.fold_obvious_stragglers().unwrap();
+        assert_eq!(merged, 1);
+
+        let moved_alias: String = db
+            .conn
+            .query_row("SELECT series_id FROM issues WHERE identifier = 'alias-1'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(moved_alias, "pc-magazine");
+
+        let moved_straggler: String = db
+            .conn
+            .query_row("SELECT series_id FROM issues WHERE identifier = 'straggler-1'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(moved_straggler, "pc-magazine");
+
+        let conflict_series: String = db
+            .conn
+            .query_row("SELECT series_id FROM issues WHERE identifier = 'conflict-1'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(conflict_series, "pc-magazine-fr");
 
         drop(db);
         let _ = fs::remove_dir_all(&base_dir);

@@ -17,8 +17,8 @@ import {
   api,
   type AppUpdateInfo,
   type CacheStats,
+  type CatalogPackEntry,
   type CatalogStatus,
-  type RemoteCatalogManifest,
 } from '../api';
 
 export type SettingsTab = 'catalog' | 'cache' | 'history' | 'about';
@@ -78,10 +78,10 @@ export function SettingsModal({
   const [manifestUrl, setManifestUrl] = useState(catalogStatus?.manifestUrl ?? '');
   const [checkingCatalog, setCheckingCatalog] = useState(false);
   const [updatingCatalog, setUpdatingCatalog] = useState(false);
-  const [remoteInfo, setRemoteInfo] = useState<{
-    remote: RemoteCatalogManifest;
-    updateAvailable: boolean;
-  } | null>(null);
+  const [busyPackId, setBusyPackId] = useState<string | null>(null);
+  const [packsList, setPacksList] = useState<CatalogPackEntry[]>([]);
+  const [loadingPacks, setLoadingPacks] = useState(false);
+  const [remoteError, setRemoteError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [checkingAppUpdate, setCheckingAppUpdate] = useState(false);
@@ -147,6 +147,47 @@ export function SettingsModal({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, onClose]);
 
+  const refreshPacks = async (includeRemote = true) => {
+    setLoadingPacks(true);
+    setRemoteError(null);
+    try {
+      const res = await api.getCatalogPacks(includeRemote);
+      if (res.packs && res.packs.length > 0) {
+        setPacksList(res.packs);
+      } else {
+        setPacksList(
+          res.installed.map((p) => ({
+            id: p.id,
+            label: p.label,
+            description: p.description,
+            defaultInstalled: p.defaultInstalled,
+            categories: p.categories,
+            installed: true,
+            installedVersion: p.version,
+            remoteVersion: p.version ?? '',
+            updateAvailable: false,
+            issueCount: p.issueCount,
+            seriesCount: p.seriesCount,
+            uncompressedBytes: p.dbSizeBytes,
+            compressedBytes: p.dbSizeBytes,
+          }))
+        );
+      }
+      if (res.remoteError) {
+        setRemoteError(res.remoteError);
+      }
+    } catch (err) {
+      setRemoteError(err instanceof Error ? err.message : 'Unable to load catalog packs');
+    } finally {
+      setLoadingPacks(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!open || activeTab !== 'catalog') return;
+    void refreshPacks(true);
+  }, [open, activeTab]);
+
   if (!open) return null;
 
   const handleCheckAppUpdate = async () => {
@@ -187,15 +228,62 @@ export function SettingsModal({
     setMessage(null);
     try {
       await api.saveCatalogSettings(manifestUrl);
+      await refreshPacks(true);
       const res = await api.checkCatalogUpdate(manifestUrl);
-      setRemoteInfo({ remote: res.remote, updateAvailable: res.updateAvailable });
       if (!res.updateAvailable) {
-        setMessage('Your catalog is already up to date.');
+        setMessage('All installed catalog packs are up to date.');
+      } else {
+        const count = res.packs.filter((p) => p.updateAvailable).length;
+        setMessage(
+          count > 0
+            ? `${count} installed pack update(s) available.`
+            : 'Catalog packs loaded. Install a pack below to get started.'
+        );
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to check catalog manifest');
     } finally {
       setCheckingCatalog(false);
+    }
+  };
+
+  const handleInstallPack = async (packId: string) => {
+    setBusyPackId(packId);
+    setError(null);
+    setMessage(null);
+    try {
+      const res = await api.installCatalogPack(packId, manifestUrl);
+      const next = await api.getCatalogStatus();
+      onStatusChange?.(next);
+      onCatalogUpdated?.();
+      await refreshPacks(true);
+      setMessage(
+        `Installed ${packId} (${res.issueCount.toLocaleString()} issues across ${res.seriesCount.toLocaleString()} series).`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : `Failed to install pack '${packId}'`);
+    } finally {
+      setBusyPackId(null);
+    }
+  };
+
+  const handleRemovePack = async (packId: string) => {
+    setBusyPackId(packId);
+    setError(null);
+    setMessage(null);
+    try {
+      await api.removeCatalogPack(packId);
+      const next = await api.getCatalogStatus();
+      onStatusChange?.(next);
+      onCatalogUpdated?.();
+      await refreshPacks(true);
+      setMessage(
+        `Removed '${packId}'. Your reading progress and bookmarks remain saved in user.db.`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : `Failed to remove pack '${packId}'`);
+    } finally {
+      setBusyPackId(null);
     }
   };
 
@@ -208,9 +296,9 @@ export function SettingsModal({
       const next = await api.getCatalogStatus();
       onStatusChange?.(next);
       onCatalogUpdated?.();
-      setRemoteInfo(null);
+      await refreshPacks(true);
       setMessage(
-        `Updated catalog to ${res.version.slice(0, 10)} (${res.issueCount.toLocaleString()} issues across ${res.seriesCount.toLocaleString()} magazines).`
+        `Updated ${res.updatedPacks.length} pack(s) (${res.issueCount.toLocaleString()} total issues across ${res.seriesCount.toLocaleString()} series).`
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Catalog update failed');
@@ -456,30 +544,118 @@ export function SettingsModal({
 
         {activeTab === 'catalog' && (
           <div className="mt-4 space-y-4">
-            <div className="rounded-xl border border-zinc-800/80 bg-zinc-900/60 p-4 space-y-2.5 text-sm">
+            <div className="rounded-xl border border-zinc-800/80 bg-zinc-900/60 p-4 space-y-2 text-sm">
               <div className="flex justify-between gap-3">
                 <span className="text-zinc-400">Installed Catalog</span>
                 <span className="font-mono-code text-right text-zinc-100">
+                  {(catalogStatus?.installedPacks?.length ?? 0)} pack(s) •{' '}
                   {(catalogStatus?.issueCount ?? 0).toLocaleString()} issues •{' '}
-                  {(catalogStatus?.seriesCount ?? 0).toLocaleString()} magazines
+                  {(catalogStatus?.seriesCount ?? 0).toLocaleString()} series
                 </span>
               </div>
               <div className="flex justify-between gap-3">
-                <span className="text-zinc-400">Database Size</span>
+                <span className="text-zinc-400">Total Database Size</span>
                 <span className="font-mono-code text-zinc-300">
                   {catalogStatus?.dbSizeBytes
-                    ? `${(catalogStatus.dbSizeBytes / (1024 * 1024)).toFixed(1)} MB`
+                    ? formatBytes(catalogStatus.dbSizeBytes)
                     : 'Not installed'}
                 </span>
               </div>
-              <div className="flex justify-between gap-3">
-                <span className="text-zinc-400">Snapshot Version</span>
-                <span className="font-mono-code text-zinc-300">
-                  {catalogStatus?.version
-                    ? catalogStatus.version.slice(0, 10)
-                    : catalogStatus?.lastFullSyncDate ?? 'Local'}
-                </span>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-semibold tracking-wider text-zinc-400 uppercase">
+                  Catalog Packs
+                </h3>
+                {loadingPacks && <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-400" />}
               </div>
+
+              {remoteError && (
+                <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+                  Could not reach remote manifest ({remoteError}). Showing locally installed packs.
+                </div>
+              )}
+
+              {packsList.length === 0 && !loadingPacks ? (
+                <div className="rounded-xl border border-dashed border-zinc-800 p-6 text-center text-xs text-zinc-400">
+                  No catalog packs found. Check your manifest URL and click <strong>Check for Update</strong>.
+                </div>
+              ) : (
+                <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
+                  {packsList.map((pack) => {
+                    const isBusy = busyPackId === pack.id;
+                    return (
+                      <div
+                        key={pack.id}
+                        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800/80 bg-zinc-900/60 p-3"
+                      >
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-medium text-zinc-100">
+                              {pack.label}
+                            </span>
+                            {pack.defaultInstalled && (
+                              <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-300 ring-1 ring-amber-500/30">
+                                Recommended
+                              </span>
+                            )}
+                            {pack.installed && !pack.updateAvailable && (
+                              <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-300 ring-1 ring-emerald-500/30">
+                                Installed
+                              </span>
+                            )}
+                            {pack.updateAvailable && (
+                              <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] font-medium text-amber-200 ring-1 ring-amber-500/40">
+                                Update available
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-zinc-400">{pack.description}</p>
+                          <div className="font-mono-code text-[11px] text-zinc-500">
+                            {pack.issueCount.toLocaleString()} issues •{' '}
+                            {pack.seriesCount.toLocaleString()} series •{' '}
+                            {formatBytes(pack.compressedBytes)}
+                          </div>
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-2">
+                          {(!pack.installed || pack.updateAvailable) && (
+                            <button
+                              type="button"
+                              onClick={() => void handleInstallPack(pack.id)}
+                              disabled={busyPackId !== null || updatingCatalog}
+                              className="flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-amber-400 disabled:opacity-50"
+                            >
+                              {isBusy ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <Download className="h-3.5 w-3.5" />
+                              )}
+                              {pack.updateAvailable ? 'Update' : 'Install'}
+                            </button>
+                          )}
+                          {pack.installed && (
+                            <button
+                              type="button"
+                              onClick={() => void handleRemovePack(pack.id)}
+                              disabled={busyPackId !== null || updatingCatalog}
+                              className="flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-300 hover:border-red-500/40 hover:text-red-300 disabled:opacity-50"
+                            >
+                              {isBusy ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <Trash2 className="h-3.5 w-3.5" />
+                              )}
+                              Remove
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             <div className="space-y-1.5">
@@ -494,24 +670,10 @@ export function SettingsModal({
                 className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 font-mono-code text-xs text-zinc-100 outline-none focus:border-amber-500"
               />
               <p className="text-xs text-zinc-500">
-                Read-only catalog snapshot; reading progress &amp; bookmarks stay in{' '}
-                <code className="font-mono-code text-zinc-400">user.db</code>. Catalog snapshots
-                also auto-update silently on launch.
+                Each pack is a read-only SQLite file; reading progress &amp; bookmarks stay safely in{' '}
+                <code className="font-mono-code text-zinc-400">user.db</code> even if you remove a pack.
               </p>
             </div>
-
-            {remoteInfo && remoteInfo.updateAvailable && (
-              <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5 text-xs text-amber-200 space-y-1">
-                <div className="font-semibold text-amber-300">
-                  New catalog snapshot available ({remoteInfo.remote.version.slice(0, 10)})
-                </div>
-                <div>
-                  {remoteInfo.remote.issueCount.toLocaleString()} issues •{' '}
-                  {remoteInfo.remote.seriesCount.toLocaleString()} magazines •{' '}
-                  {(remoteInfo.remote.compressedBytes / (1024 * 1024)).toFixed(1)} MB download
-                </div>
-              </div>
-            )}
 
             {message && (
               <div className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
@@ -537,7 +699,7 @@ export function SettingsModal({
               <button
                 type="button"
                 onClick={() => void handleCheckCatalog()}
-                disabled={checkingCatalog || updatingCatalog}
+                disabled={checkingCatalog || updatingCatalog || busyPackId !== null}
                 className="flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-3.5 py-2 text-xs font-medium text-zinc-200 hover:border-amber-500/40 hover:text-amber-300 disabled:opacity-50"
               >
                 {checkingCatalog ? (
@@ -547,11 +709,11 @@ export function SettingsModal({
                 )}
                 Check for Update
               </button>
-              {remoteInfo?.updateAvailable && (
+              {packsList.some((p) => p.updateAvailable) && (
                 <button
                   type="button"
                   onClick={() => void handleApplyCatalogUpdate()}
-                  disabled={updatingCatalog}
+                  disabled={updatingCatalog || busyPackId !== null}
                   className="flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-amber-400 disabled:opacity-50"
                 >
                   {updatingCatalog ? (
@@ -559,7 +721,7 @@ export function SettingsModal({
                   ) : (
                     <Download className="h-3.5 w-3.5" />
                   )}
-                  {updatingCatalog ? 'Updating Catalog...' : 'Download & Update'}
+                  {updatingCatalog ? 'Updating Packs...' : 'Update All Installed'}
                 </button>
               )}
             </div>

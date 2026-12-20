@@ -912,7 +912,9 @@ mod tests {
             wiki_facts_json: None,
             wiki_status: "pending".into(),
             wiki_fetched_at: None,
-            topics: None,
+            content_type: None,
+            categories: None,
+            tags: None,
             country: None,
             language: None,
             publisher: None,
@@ -950,6 +952,8 @@ mod tests {
             access_restricted: 0,
             collections_json: "[]".into(),
             user_override: 0,
+            tags: None,
+            description: None,
             created_at: 0,
         }
     }

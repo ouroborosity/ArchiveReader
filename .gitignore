@@ -27,3 +27,7 @@ data/
 .DS_Store
 Thumbs.db
 *.log
+
+# AI / Debug Dumps
+*_dump*.txt
+implementation_plan*.md

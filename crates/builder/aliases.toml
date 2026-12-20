@@ -1,0 +1,11 @@
+# Curated alias -> canonical series_id mappings.
+# Always applied before scored fold_obvious_stragglers().
+[aliases]
+pc-mag = "pc-magazine"
+byte-mag = "byte"
+cgw = "computer-gaming-world"
+egm = "electronic-gaming-monthly"
+sci-am = "scientific-american"
+pop-sci = "popular-science"
+pop-mech = "popular-mechanics"
+nat-geo = "national-geographic"

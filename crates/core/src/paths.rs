@@ -38,6 +38,15 @@ impl AppPaths {
         }
     }
 
+    pub fn pack_db_path(&self, pack_id: &str) -> Result<PathBuf, String> {
+        let filename = crate::packs::catalog_db_filename(pack_id)?;
+        Ok(self.data_dir.join(filename))
+    }
+
+    pub fn staging_db_path(&self) -> PathBuf {
+        self.data_dir.join("catalog-staging.db")
+    }
+
     pub fn ensure_dirs(&self) -> std::io::Result<()> {
         for dir in [
             &self.data_dir,
@@ -83,4 +92,29 @@ fn find_workspace_root(start: &Path) -> Option<PathBuf> {
         cur = dir.parent();
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_pack_and_staging_paths_inside_data_dir() {
+        let base = PathBuf::from("test-data");
+        let paths = AppPaths::from_data_dir(base.clone());
+
+        assert_eq!(
+            paths.pack_db_path("magazines").unwrap(),
+            base.join("catalog-magazines.db")
+        );
+        assert_eq!(
+            paths.pack_db_path("game-manuals").unwrap(),
+            base.join("catalog-game-manuals.db")
+        );
+        assert_eq!(paths.staging_db_path(), base.join("catalog-staging.db"));
+
+        assert!(paths.pack_db_path("staging").is_err());
+        assert!(paths.pack_db_path("../escape").is_err());
+        assert!(paths.pack_db_path("BadName").is_err());
+    }
 }

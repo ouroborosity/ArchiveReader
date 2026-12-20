@@ -1,0 +1,218 @@
+[sources]
+collections = [
+  "magazine_rack",
+  "magazines",
+  "folkscanomy_computer",
+  "folkscanomy_electronics",
+  "folkscanomy_science",
+  "comics",
+  "comics_inbox",
+  "zines",
+  "catalogs",
+]
+
+[[packs]]
+id = "magazines"
+label = "Magazines"
+description = "General-interest, computing, gaming, science, electronics, entertainment, and lifestyle magazines."
+default_installed = true
+export = true
+priority = 10
+collections = ["magazine_rack", "magazines", "computermagazines", "cinemamagazinesmisc", "folkscanomy_computer", "folkscanomy_electronics", "folkscanomy_science"]
+tags = ["computers", "video games", "science", "electronics", "movies", "music", "photography", "aviation", "automotive", "sports", "fashion", "cooking"]
+title_keywords = ["magazine", "review", "monthly", "weekly", "digest", "world", "journal"]
+categories = [
+  "Computers & Tech",
+  "Video Games",
+  "Science & Nature",
+  "Electronics & Radio",
+  "Movies & TV",
+  "Music & Audio",
+  "Art & Design",
+  "Cars & Aviation",
+  "History & Culture",
+  "Lifestyle & Hobbies",
+  "News & Politics",
+  "Sports & Outdoors",
+  "General",
+]
+
+[packs.category_rules]
+"Computers & Tech" = ["computers", "computer", "computing", "software", "programming", "hardware", "internet", "apple", "macintosh", "amiga", "atari", "commodore", "linux", "windows", "unix", "byte", "microcomputing", "technology", "pc"]
+"Video Games" = ["video games", "gaming", "games", "nintendo", "playstation", "sega", "arcade", "xbox", "retrogaming", "console", "computer games", "role-playing games", "rpg", "dungeons", "tabletop"]
+"Science & Nature" = ["science", "nature", "astronomy", "physics", "chemistry", "biology", "mathematics", "space", "ecology", "environment", "wildlife", "geology", "medicine", "scientific"]
+"Electronics & Radio" = ["electronics", "radio", "amateur radio", "ham radio", "circuits", "telecommunications", "robotics", "engineering", "audio engineering", "hifi", "hi-fi", "stereo", "synthesizer", "diy electronics"]
+"Movies & TV" = ["movies", "film", "cinema", "television", "tv", "horror films", "sci-fi films", "animation", "Hollywood", "hollywood", "video", "screen"]
+"Music & Audio" = ["music", "rock", "jazz", "classical", "punk", "metal", "hip hop", "guitar", "drums", "sound", "record", "audio", "vinyl", "concert", "rolling stone", "billboard"]
+"Art & Design" = ["art", "design", "architecture", "photography", "graphic design", "illustration", "typography", "crafts", "fashion", "ceramics", "painting"]
+"Cars & Aviation" = ["automotive", "cars", "car", "automobile", "motorcycle", "motorcycles", "aviation", "aircraft", "airplane", "aerospace", "flying", "racing", "motorsport", "trains", "railroad", "boating"]
+"History & Culture" = ["history", "archaeology", "culture", "literature", "books", "military history", "world war", "biography", "anthropology", "mythology", "philosophy", "folklore"]
+"Lifestyle & Hobbies" = ["lifestyle", "hobbies", "cooking", "food", "recipes", "gardening", "travel", "home", "woodworking", "knitting", "model railroad", "models", "pets", "health", "fitness", "diy"]
+"News & Politics" = ["news", "politics", "current events", "economics", "business", "finance", "government", "law", "society", "international", "journalism", "affairs"]
+"Sports & Outdoors" = ["sports", "football", "baseball", "basketball", "soccer", "hockey", "tennis", "golf", "fishing", "hunting", "camping", "hiking", "climbing", "cycling", "skiing", "outdoors", "surfing"]
+
+[[packs]]
+id = "pulps"
+label = "Pulps"
+description = "Classic pulp fiction magazines spanning science fiction, weird tales, mystery, horror, adventure, and westerns."
+default_installed = false
+export = true
+priority = 50
+collections = ["pulpmagazinearchive", "pulps"]
+tags = ["pulp fiction", "pulp", "weird fiction", "weird tales", "space opera", "detective fiction", "hardboiled", "mystery fiction", "short stories", "astounding", "amazing stories", "galaxy science fiction"]
+title_keywords = ["pulp", "weird tales", "amazing stories", "astounding", "galaxy science", "fantastic", "if worlds", "thrilling wonder", "black mask", "detective fiction", "argosy", "doc savage", "the shadow", "spicy", "startling stories", "unknown worlds"]
+categories = [
+  "Science Fiction",
+  "Fantasy & Weird",
+  "Mystery & Detective",
+  "Horror & Supernatural",
+  "Adventure & Action",
+  "Western",
+  "Romance & Spicy",
+  "Aviation & War",
+  "General",
+]
+
+[packs.category_rules]
+"Science Fiction" = ["science fiction", "space opera", "future", "robots", "aliens", "cyberpunk", "astounding", "amazing stories", "galaxy", "startling stories", "wonder stories", "time travel"]
+"Fantasy & Weird" = ["fantasy", "weird fiction", "weird tales", "sword and sorcery", "lovecraft", "cthulhu", "mythic", "magic", "unknown worlds", "fantastic"]
+"Mystery & Detective" = ["mystery", "detective", "detective fiction", "crime", "hardboiled", "noir", "noir fiction", "sleuth", "murder", "black mask", "dime detective", "shadow"]
+"Horror & Supernatural" = ["horror", "supernatural", "ghost", "vampire", "occult", "terror", "macabre", "gothic", "shudder"]
+"Adventure & Action" = ["adventure", "action", "jungle", "pirates", "explorer", "argosy", "blue book", "thrilling adventures", "doc savage"]
+"Western" = ["western", "westerns", "cowboy", "frontier", "ranch", "outlaw", "gunslinger"]
+"Romance & Spicy" = ["romance", "spicy", "love stories", "confessions", "saucy", "ranch romances"]
+"Aviation & War" = ["war", "air war", "aviation", "combat", "military", "battle", "flying aces", "sky fighters", "g-8"]
+
+[[packs]]
+id = "comics"
+label = "Comics"
+description = "Comic books, golden and silver age issues, manga, indie strips, and cartoon anthologies."
+default_installed = false
+export = true
+priority = 60
+collections = ["comics", "comics_inbox"]
+tags = ["comics", "comic books", "graphic novel", "graphic novels", "manga", "superheroes", "superhero", "cartoon", "cartoons", "webcomic", "comic strip", "golden age", "silver age", "underground comix"]
+title_keywords = ["comic", "comics", "manga", "comix", "annual", "batman", "superman", "spider-man", "x-men", "avengers", "action comics", "detective comics", "mad magazine", "heavy metal"]
+categories = [
+  "Superheroes",
+  "Sci-Fi & Fantasy",
+  "Humor & Satire",
+  "Horror & Crime",
+  "Manga & International",
+  "Indie & Underground",
+  "Classic Strips",
+  "General",
+]
+
+[packs.category_rules]
+"Superheroes" = ["superhero", "superheroes", "batman", "superman", "spider-man", "x-men", "avengers", "marvel", "dc comics", "justice league", "captain america", "wonder woman"]
+"Sci-Fi & Fantasy" = ["science fiction", "fantasy", "space", "cyberpunk", "heavy metal", "star wars", "star trek", "conan"]
+"Humor & Satire" = ["humor", "comedy", "satire", "parody", "mad", "cracked", "funny", "archie", "disney", "looney tunes"]
+"Horror & Crime" = ["horror", "crime", "ec comics", "tales from the crypt", "noir", "mystery", "vampire", "zombie", "suspense"]
+"Manga & International" = ["manga", "anime", "japanese", "bande dessinee", "fumetti", "european comics", "manhwa"]
+"Indie & Underground" = ["indie", "underground comix", "underground", "alternative comics", "mini-comic", "anthology", "independent"]
+"Classic Strips" = ["comic strip", "strips", "golden age", "silver age", "newspaper strip", "vintage comics", "pulps", "peanuts", "popeye", "flash gordon"]
+
+[[packs]]
+id = "zines"
+label = "Zines"
+description = "Independent zines, fanzines, punk publications, DIY booklets, and underground press."
+default_installed = false
+export = true
+priority = 55
+collections = ["zines", "fanzines", "underground_press"]
+tags = ["zines", "zine", "fanzine", "fanzines", "punk", "diy", "perzine", "underground press", "small press", "anarchism", "counterculture", "self-published", "apa"]
+title_keywords = ["zine", "fanzine", "perzine", "punk", "underground", "diy", "chapbook", "mini-zine", "minizine", "distro"]
+categories = [
+  "Music & Punk",
+  "Sci-Fi & Fandom",
+  "Art & Comics",
+  "Politics & Activism",
+  "DIY & Culture",
+  "Personal & Literary",
+  "Gaming & Tech",
+  "General",
+]
+
+[packs.category_rules]
+"Music & Punk" = ["punk", "hardcore", "music", "indie rock", "metal", "emo", "goth", "riot grrrl", "concert", "band", "record review"]
+"Sci-Fi & Fandom" = ["science fiction", "fandom", "fanzine", "star trek", "doctor who", "anime", "apa", "sf fandom", "convention"]
+"Art & Comics" = ["art", "comics", "illustration", "collage", "photography", "drawing", "visual art", "graffiti", "street art"]
+"Politics & Activism" = ["politics", "activism", "anarchism", "feminism", "queer", "social justice", "labor", "ecology", "environment", "anti-war", "radical"]
+"DIY & Culture" = ["diy", "craft", "cooking", "vegan", "bicycle", "skateboarding", "counterculture", "subculture", "thrift", "gardening"]
+"Personal & Literary" = ["perzine", "personal", "diary", "memoir", "poetry", "fiction", "essay", "writing", "literature", "chapbook"]
+"Gaming & Tech" = ["gaming", "games", "rpg", "role-playing games", "hacker", "hacking", "phreaking", "computers", "cyberpunk", "linux", "programming", "2600"]
+
+[[packs]]
+id = "newsletters"
+label = "Newsletters"
+description = "User group newsletters, hobby bulletins, club journals, trade digests, and community dispatches."
+default_installed = false
+export = true
+priority = 45
+collections = ["newsletters_inbox", "newsletters", "bulletins"]
+tags = ["newsletters", "newsletter", "bulletin", "bulletins", "user group", "users group", "club", "association", "memorandum", "circular"]
+title_keywords = ["newsletter", "bulletin", "user group", "users group", "club news", "digest", "dispatch", "circular", "update"]
+categories = [
+  "Computing & User Groups",
+  "Clubs & Hobbies",
+  "Community & Local",
+  "Science & Academic",
+  "Business & Trade",
+  "Arts & Culture",
+  "General",
+]
+
+[packs.category_rules]
+"Computing & User Groups" = ["computers", "computing", "user group", "users group", "software", "programming", "apple", "macintosh", "amiga", "atari", "commodore", "pc", "dos", "unix", "linux", "ibm"]
+"Clubs & Hobbies" = ["hobby", "hobbies", "club", "amateur radio", "ham radio", "stamps", "coins", "model", "railroad", "gardening", "cooking", "birding", "cars", "aviation"]
+"Community & Local" = ["community", "local", "neighborhood", "civic", "church", "school", "alumni", "library", "city", "county", "municipal"]
+"Science & Academic" = ["science", "academic", "university", "research", "engineering", "biology", "physics", "astronomy", "chemistry", "medicine", "health"]
+"Business & Trade" = ["business", "trade", "industry", "finance", "economics", "corporate", "company", "union", "labor", "real estate", "marketing"]
+"Arts & Culture" = ["arts", "art", "music", "theater", "film", "movies", "literature", "books", "history", "museum", "culture", "photography"]
+
+[[packs]]
+id = "catalogs"
+label = "Catalogs"
+description = "Mail-order catalogs, trade catalogs, equipment brochures, seed catalogs, and vintage price lists."
+default_installed = false
+export = true
+priority = 48
+collections = ["catalogs", "trade_catalogs", "mail_order_catalogs", "seed_catalogs"]
+tags = ["catalogs", "catalog", "catalogue", "catalogues", "trade catalog", "mail order", "price list", "brochure", "flyer", "merchandise", "wholesale"]
+title_keywords = ["catalog", "catalogue", "price list", "brochure", "flyer", "mail order", "supply catalog", "equipment catalog", "seed catalog", "parts list"]
+categories = [
+  "Electronics & Audio",
+  "Computers & Software",
+  "Tools & Hardware",
+  "Toys & Games",
+  "Fashion & Department",
+  "Home & Garden",
+  "Books & Media",
+  "Automotive & Parts",
+  "General",
+]
+
+[packs.category_rules]
+"Electronics & Audio" = ["electronics", "audio", "radio", "stereo", "hifi", "hi-fi", "components", "synthesizer", "camera", "radioshack", "radio shack", "heathkit"]
+"Computers & Software" = ["computers", "software", "hardware", "pc", "apple", "macintosh", "peripheral", "printer", "modem", "microcomputer"]
+"Tools & Hardware" = ["tools", "hardware", "machinery", "industrial", "plumbing", "electrical", "lumber", "workshop", "manufacturing"]
+"Toys & Games" = ["toys", "games", "lego", "board games", "dolls", "model kit", "video games", "hobby", "christmas catalog"]
+"Fashion & Department" = ["fashion", "clothing", "apparel", "department store", "sears", "montgomery ward", "shoes", "jewelry", "textiles"]
+"Home & Garden" = ["home", "garden", "furniture", "seeds", "nursery", "plants", "flowers", "kitchen", "appliances", "lighting", "housewares"]
+"Books & Media" = ["books", "media", "records", "vinyl", "music", "sheet music", "publishers", "film", "video", "prints"]
+"Automotive & Parts" = ["automotive", "cars", "parts", "accessories", "motorcycle", "tires", "tractor", "farm equipment", "bicycle"]
+
+[[packs]]
+id = "newspapers"
+label = "Newspapers"
+description = "Staged-only newspapers, official gazettes, and daily press (skipped during export)."
+default_installed = false
+export = false
+priority = 70
+collections = ["newspapers", "pub_newspapers"]
+tags = ["newspaper", "newspapers", "daily newspaper", "official gazette", "gazette", "diario oficial", "boletin oficial"]
+title_keywords = ["diario oficial", "boletin oficial", "official gazette", "gazzetta ufficiale", "newspaper", "times-news", "times news", "lopinione", "l'opinione", "daily gazette", "daily herald", "daily chronicle", "evening post"]
+categories = ["General"]
+
+[packs.category_rules]
