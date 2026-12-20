@@ -440,6 +440,11 @@ export const api = {
     apiJson<{ restarting: boolean }>('/api/app/update/install', {
       method: 'POST',
     }),
+  openExternalUrl: (url: string) =>
+    apiJson<{ opened: boolean }>('/api/app/open-url', {
+      method: 'POST',
+      body: JSON.stringify({ url }),
+    }),
   getReaderManifest: (identifier: string) =>
     apiJson<{
       manifest: ReaderManifest;

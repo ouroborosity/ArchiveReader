@@ -3,6 +3,7 @@ use crate::catalog_updater::CatalogUpdater;
 use crate::featured::FEATURED_MAGAZINES;
 use crate::services::app_update::{AppUpdateService, InstallError};
 use crate::services::cache::{CacheManager, ClearTarget};
+use crate::services::external_url::{open_external_url, validate_external_url};
 use crate::services::iiif::IiifService;
 use crate::services::wikipedia::{
     fetch_magazine_guide, fetch_wikipedia_by_title, search_wikipedia_candidates,
@@ -104,6 +105,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/app/update", get(app_update_get))
         .route("/api/app/update/check", post(app_update_check))
         .route("/api/app/update/install", post(app_update_install))
+        .route("/api/app/open-url", post(app_open_url))
         .route("/api/catalog/status", get(catalog_status))
         .route("/api/catalog/settings", put(catalog_settings_put))
         .route("/api/catalog/check", post(catalog_check))
@@ -662,6 +664,25 @@ async fn app_update_install(State(state): State<AppState>) -> (StatusCode, Json<
         Err(InstallError::Failed(err)) => {
             (StatusCode::BAD_GATEWAY, Json(json!({ "error": err })))
         }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct OpenUrlBody {
+    url: String,
+}
+
+async fn app_open_url(Json(body): Json<OpenUrlBody>) -> (StatusCode, Json<Value>) {
+    let validated = match validate_external_url(&body.url) {
+        Ok(u) => u,
+        Err(err) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": err }))),
+    };
+    match open_external_url(&validated) {
+        Ok(()) => (StatusCode::OK, Json(json!({ "opened": true }))),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": err })),
+        ),
     }
 }
 

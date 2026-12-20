@@ -8,6 +8,7 @@ mod user_db;
 
 use api::{build_router, AppState};
 use archive_core::paths::AppPaths;
+use services::external_url::{is_loopback_url, open_external_url};
 #[cfg(not(mobile))]
 use std::net::SocketAddr;
 use std::net::TcpListener as StdTcpListener;
@@ -92,6 +93,16 @@ pub fn run() {
                 .inner_size(1280.0, 860.0)
                 .min_inner_size(900.0, 600.0)
                 .data_directory(webview_dir)
+                .on_navigation(|url| {
+                    if is_loopback_url(url) {
+                        return true;
+                    }
+                    if matches!(url.scheme(), "http" | "https") {
+                        let _ = open_external_url(url.as_str());
+                        return false;
+                    }
+                    true
+                })
                 .build()?;
             Ok(())
         })
@@ -126,7 +137,18 @@ pub fn run() {
             });
 
             let parsed_url: tauri::Url = server_url.parse()?;
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::External(parsed_url)).build()?;
+            WebviewWindowBuilder::new(app, "main", WebviewUrl::External(parsed_url))
+                .on_navigation(|url| {
+                    if is_loopback_url(url) {
+                        return true;
+                    }
+                    if matches!(url.scheme(), "http" | "https") {
+                        let _ = open_external_url(url.as_str());
+                        return false;
+                    }
+                    true
+                })
+                .build()?;
             Ok(())
         })
         .run(tauri::generate_context!())
