@@ -19,7 +19,7 @@ on:
         description: Maximum minutes to spend unpacking candidate packs during sync
         required: false
         type: string
-        default: '60'
+        default: '25'
 
 permissions:
   contents: read
@@ -58,8 +58,10 @@ jobs:
 
       - name: Sync catalog
         env:
-          UNPACK_MAX_MINUTES: ${{ inputs.unpack_max_minutes || '60' }}
+          UNPACK_MAX_MINUTES: ${{ inputs.unpack_max_minutes || '25' }}
         run: |
+          df -h / /tmp || true
+          free -h || true
           if [ "${{ inputs.full_rebuild }}" = "true" ]; then
             ./target/release/archive-builder sync --full --reset --max-minutes="${UNPACK_MAX_MINUTES}"
           elif [ "${{ github.event_name }}" = "schedule" ] && [ "$(date -u +%-d)" -le 7 ]; then
@@ -68,6 +70,8 @@ jobs:
           else
             ./target/release/archive-builder sync --max-minutes="${UNPACK_MAX_MINUTES}"
           fi
+          df -h / /tmp || true
+          free -h || true
 
       - name: Reorganize catalog
         if: ${{ inputs.reorganize == true }}

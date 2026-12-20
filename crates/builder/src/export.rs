@@ -125,12 +125,13 @@ fn build_single_pack_db(
              );
 
              CREATE VIRTUAL TABLE series_fts USING fts5(
-               series_id UNINDEXED,
                name,
                categories,
                tags,
                description,
                publisher,
+               content='series',
+               content_rowid='rowid',
                tokenize='unicode61'
              );
 
@@ -161,11 +162,11 @@ fn build_single_pack_db(
              CREATE INDEX idx_issues_date ON issues(series_id, pub_year, pub_month);
 
              CREATE VIRTUAL TABLE issues_fts USING fts5(
-               identifier UNINDEXED,
-               series_id UNINDEXED,
                title,
                tags,
                description,
+               content='issues',
+               content_rowid='rowid',
                tokenize='unicode61'
              );
 
@@ -323,14 +324,10 @@ fn build_single_pack_db(
     }
 
     tx.execute_batch(
-        "INSERT INTO series_fts (series_id, name, categories, tags, description, publisher)
-         SELECT id, name, COALESCE(categories, ''), COALESCE(tags, ''), COALESCE(description, ''), COALESCE(publisher, '')
-         FROM series;
+        "INSERT INTO series_fts(series_fts) VALUES('rebuild');
          INSERT INTO series_fts(series_fts) VALUES('optimize');
 
-         INSERT INTO issues_fts (identifier, series_id, title, tags, description)
-         SELECT identifier, series_id, title, COALESCE(tags, ''), COALESCE(description, '')
-         FROM issues;
+         INSERT INTO issues_fts(issues_fts) VALUES('rebuild');
          INSERT INTO issues_fts(issues_fts) VALUES('optimize');",
     )
     .map_err(|e| e.to_string())?;
@@ -555,7 +552,7 @@ mod tests {
 
         let series_match: String = pconn
             .query_row(
-                "SELECT series_id FROM series_fts WHERE series_fts MATCH 'science fiction'",
+                "SELECT s.id FROM series_fts f JOIN series s ON s.rowid = f.rowid WHERE series_fts MATCH 'science fiction'",
                 [],
                 |r| r.get(0),
             )
@@ -564,7 +561,7 @@ mod tests {
 
         let issue_match: String = pconn
             .query_row(
-                "SELECT identifier FROM issues_fts WHERE issues_fts MATCH 'science fiction short story'",
+                "SELECT i.identifier FROM issues_fts f JOIN issues i ON i.rowid = f.rowid WHERE issues_fts MATCH 'science fiction short story'",
                 [],
                 |r| r.get(0),
             )

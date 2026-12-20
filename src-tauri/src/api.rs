@@ -1183,7 +1183,7 @@ mod tests {
                updated_at INTEGER NOT NULL
              );
              CREATE VIRTUAL TABLE series_fts USING fts5(
-               series_id UNINDEXED, name, categories, tags, description, publisher, tokenize='unicode61'
+               name, categories, tags, description, publisher, content='series', content_rowid='rowid', tokenize='unicode61'
              );
              CREATE TABLE issues (
                identifier TEXT PRIMARY KEY,
@@ -1208,7 +1208,7 @@ mod tests {
                created_at INTEGER NOT NULL
              );
              CREATE VIRTUAL TABLE issues_fts USING fts5(
-               identifier UNINDEXED, series_id UNINDEXED, title, tags, description, tokenize='unicode61'
+               title, tags, description, content='issues', content_rowid='rowid', tokenize='unicode61'
              );
              CREATE TABLE sync_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
         )
@@ -1234,10 +1234,8 @@ mod tests {
             .unwrap();
         }
         conn.execute_batch(
-            "INSERT INTO series_fts (series_id, name, categories, tags, description, publisher)
-             SELECT id, name, COALESCE(categories, ''), COALESCE(tags, ''), COALESCE(description, ''), COALESCE(publisher, '') FROM series;
-             INSERT INTO issues_fts (identifier, series_id, title, tags, description)
-             SELECT identifier, series_id, title, COALESCE(tags, ''), COALESCE(description, '') FROM issues;",
+            "INSERT INTO series_fts(series_fts) VALUES('rebuild');
+             INSERT INTO issues_fts(issues_fts) VALUES('rebuild');",
         )
         .unwrap();
     }

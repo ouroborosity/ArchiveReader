@@ -109,8 +109,17 @@ pub async fn run_unpack_packs(
     db: &mut CatalogDb,
     opts: UnpackOptions,
 ) -> Result<UnpackSummary, String> {
+    let max_minutes = opts.max_minutes.unwrap_or(120);
+    let effective_limit = opts.limit.or_else(|| {
+        if opts.id.is_none() && max_minutes > 0 {
+            // Avoid loading hundreds of thousands of candidate rows into RAM during time-bounded runs.
+            Some((max_minutes as usize).saturating_mul(500).clamp(1_000, 25_000))
+        } else {
+            None
+        }
+    });
     let candidates = db
-        .get_pack_candidates(opts.id.as_deref(), opts.limit, opts.force)
+        .get_pack_candidates(opts.id.as_deref(), effective_limit, opts.force)
         .map_err(|e| e.to_string())?;
 
     if candidates.is_empty() {
@@ -124,7 +133,6 @@ pub async fn run_unpack_packs(
     }
 
     let concurrency = opts.concurrency.unwrap_or(12).clamp(1, 24);
-    let max_minutes = opts.max_minutes.unwrap_or(120);
     let started_at = Instant::now();
     let deadline = if max_minutes > 0 {
         Some(started_at + Duration::from_secs(max_minutes * 60))
@@ -165,7 +173,8 @@ pub async fn run_unpack_packs(
         },
     }
 
-    let (tx, mut rx) = mpsc::unbounded_channel::<UnpackEvent>();
+    // Bound channel capacity so HTTP workers apply backpressure if SQLite writes lag.
+    let (tx, mut rx) = mpsc::channel::<UnpackEvent>(64);
 
     let mut handles = Vec::with_capacity(concurrency);
     for _ in 0..concurrency {
@@ -237,10 +246,12 @@ pub async fn run_unpack_packs(
                 let cur_checked = checked.fetch_add(1, Ordering::Relaxed) + 1;
 
                 if sub_books.len() < 2 {
-                    let _ = tx.send(UnpackEvent::Checked(
-                        candidate.identifier.clone(),
-                        sub_books.len() as i64,
-                    ));
+                    let _ = tx
+                        .send(UnpackEvent::Checked(
+                            candidate.identifier.clone(),
+                            sub_books.len() as i64,
+                        ))
+                        .await;
                 } else {
                     let collections: Vec<String> =
                         serde_json::from_str::<Vec<String>>(&candidate.collections_json)
@@ -275,11 +286,13 @@ pub async fn run_unpack_packs(
                         .collect();
 
                     let issue_len = parsed_sub_issues.len();
-                    let _ = tx.send(UnpackEvent::Unpacked {
-                        identifier: candidate.identifier.clone(),
-                        sub_count: sub_books.len() as i64,
-                        parsed_sub_issues,
-                    });
+                    let _ = tx
+                        .send(UnpackEvent::Unpacked {
+                            identifier: candidate.identifier.clone(),
+                            sub_count: sub_books.len() as i64,
+                            parsed_sub_issues,
+                        })
+                        .await;
 
                     let cur_unpacked = unpacked_packs.fetch_add(1, Ordering::Relaxed) + 1;
                     added_issues.fetch_add(issue_len, Ordering::Relaxed);
@@ -309,6 +322,7 @@ pub async fn run_unpack_packs(
     drop(tx);
 
     let mut pending_checked: Vec<(String, i64)> = Vec::new();
+    let mut processed_since_checkpoint: usize = 0;
     while let Some(ev) = rx.recv().await {
         match ev {
             UnpackEvent::Checked(id, count) => {
@@ -334,6 +348,11 @@ pub async fn run_unpack_packs(
                     );
                 }
             },
+        }
+        processed_since_checkpoint += 1;
+        if processed_since_checkpoint >= 200 {
+            let _ = db.conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
+            processed_since_checkpoint = 0;
         }
     }
 

@@ -684,7 +684,7 @@ impl CatalogReader {
                 } else if let Some(fts_query) = build_fts_prefix_query(trimmed) {
                     let sql = format!(
                         "SELECT {SERIES_COLS_S} FROM series s
-                         JOIN series_fts f ON s.id = f.series_id
+                         JOIN series_fts f ON s.rowid = f.rowid
                          WHERE series_fts MATCH ? AND {where_sql}
                          ORDER BY {order_by}
                          LIMIT {limit}"
@@ -763,13 +763,13 @@ impl CatalogReader {
                 }
                 let where_sql = where_clauses.join(" AND ");
 
-                // Weighted BM25 across issues_fts(identifier, series_id, title, tags, description).
+                // Weighted BM25 across external-content issues_fts(title, tags, description).
                 let sql = format!(
                     "SELECT i.identifier, i.series_id, s.name, i.title, i.pub_year, i.pub_month,
                             i.volume, i.issue_number, i.downloads, i.access_restricted, i.tags,
-                            i.description, bm25(issues_fts, 0.0, 0.0, 10.0, 5.0, 2.0) AS rank
+                            i.description, bm25(issues_fts, 10.0, 5.0, 2.0) AS rank
                      FROM issues_fts
-                     JOIN issues i ON i.identifier = issues_fts.identifier
+                     JOIN issues i ON i.rowid = issues_fts.rowid
                      JOIN series s ON s.id = i.series_id
                      WHERE issues_fts MATCH ? AND {where_sql}
                      ORDER BY rank ASC, i.downloads DESC
