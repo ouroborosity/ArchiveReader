@@ -132,7 +132,7 @@ pub async fn run_unpack_packs(
         });
     }
 
-    let concurrency = opts.concurrency.unwrap_or(12).clamp(1, 24);
+    let concurrency = opts.concurrency.unwrap_or(12).clamp(1, 40);
     let started_at = Instant::now();
     let deadline = if max_minutes > 0 {
         Some(started_at + Duration::from_secs(max_minutes * 60))

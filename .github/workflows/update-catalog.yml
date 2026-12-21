@@ -21,7 +21,7 @@ on:
         type: string
         default: '25'
       unpack_concurrency:
-        description: Concurrent unpack workers (clamped 1-24)
+        description: Concurrent unpack workers (clamped 1-40)
         required: false
         type: string
         default: '12'
