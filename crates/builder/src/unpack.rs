@@ -109,11 +109,17 @@ pub async fn run_unpack_packs(
     db: &mut CatalogDb,
     opts: UnpackOptions,
 ) -> Result<UnpackSummary, String> {
+    let concurrency = opts.concurrency.unwrap_or(12).clamp(1, 40);
     let max_minutes = opts.max_minutes.unwrap_or(120);
     let effective_limit = opts.limit.or_else(|| {
         if opts.id.is_none() && max_minutes > 0 {
-            // Avoid loading hundreds of thousands of candidate rows into RAM during time-bounded runs.
-            Some((max_minutes as usize).saturating_mul(500).clamp(1_000, 25_000))
+            // Avoid loading hundreds of thousands of candidate rows into RAM while giving the timer headroom.
+            let per_minute = concurrency.saturating_mul(25);
+            Some(
+                (max_minutes as usize)
+                    .saturating_mul(per_minute)
+                    .clamp(1_000, 60_000),
+            )
         } else {
             None
         }
@@ -132,7 +138,6 @@ pub async fn run_unpack_packs(
         });
     }
 
-    let concurrency = opts.concurrency.unwrap_or(12).clamp(1, 40);
     let started_at = Instant::now();
     let deadline = if max_minutes > 0 {
         Some(started_at + Duration::from_secs(max_minutes * 60))
@@ -173,6 +178,8 @@ pub async fn run_unpack_packs(
 
     let client = Client::builder()
         .timeout(Duration::from_secs(20))
+        .pool_max_idle_per_host(concurrency)
+        .tcp_keepalive(Some(Duration::from_secs(30)))
         .build()
         .map_err(|e| e.to_string())?;
 
