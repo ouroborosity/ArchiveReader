@@ -140,16 +140,36 @@ pub async fn run_unpack_packs(
         None
     };
 
-    println!(
-        "Checking {} pack candidate(s) (concurrency={}, maxMinutes={})...",
-        candidates.len(),
-        concurrency,
-        if max_minutes > 0 {
-            max_minutes.to_string()
+    let max_minutes_label = if max_minutes > 0 {
+        max_minutes.to_string()
+    } else {
+        "unlimited".to_string()
+    };
+    if opts.id.is_none() && effective_limit.is_some() && !opts.force {
+        if let Ok((_, total_remaining)) = db.get_unpack_counts() {
+            println!(
+                "Checking {} of {} remaining pack candidate(s) (concurrency={}, maxMinutes={})...",
+                candidates.len(),
+                total_remaining,
+                concurrency,
+                max_minutes_label
+            );
         } else {
-            "unlimited".to_string()
+            println!(
+                "Checking {} pack candidate(s) (concurrency={}, maxMinutes={})...",
+                candidates.len(),
+                concurrency,
+                max_minutes_label
+            );
         }
-    );
+    } else {
+        println!(
+            "Checking {} pack candidate(s) (concurrency={}, maxMinutes={})...",
+            candidates.len(),
+            concurrency,
+            max_minutes_label
+        );
+    }
 
     let client = Client::builder()
         .timeout(Duration::from_secs(20))

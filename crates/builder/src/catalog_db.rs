@@ -1172,6 +1172,22 @@ impl CatalogDb {
         Ok((deleted_issues, deleted_packs))
     }
 
+    pub fn get_unpack_counts(&self) -> rusqlite::Result<(i64, i64)> {
+        let checked: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM unpacked_packs", [], |r| r.get(0))?;
+        let remaining: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM issues i
+             LEFT JOIN series s ON s.id = i.series_id
+             WHERE i.identifier NOT LIKE '%/%'
+               AND COALESCE(s.content_type, '') != 'newspapers'
+               AND NOT EXISTS (SELECT 1 FROM unpacked_packs u WHERE u.identifier = i.identifier)",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok((checked, remaining))
+    }
+
     pub fn get_pack_candidates(
         &self,
         id: Option<&str>,

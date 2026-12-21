@@ -17,6 +17,7 @@ use unpack::{run_unpack_packs, UnpackOptions};
 
 fn print_status(db: &CatalogDb) {
     let (issues, series) = db.get_catalog_counts().unwrap_or((0, 0));
+    let (checked_packs, remaining_pack_candidates) = db.get_unpack_counts().unwrap_or((0, 0));
     let (_, _, total_bytes) = db.get_db_size_bytes();
     let version = db.get_sync_state("catalog_version").ok().flatten();
     let last_full = db.get_sync_state("last_full_sync_date").ok().flatten();
@@ -27,6 +28,8 @@ fn print_status(db: &CatalogDb) {
         "lastFullSyncDate": last_full,
         "issues": issues,
         "series": series,
+        "checkedPacks": checked_packs,
+        "remainingPackCandidates": remaining_pack_candidates,
         "dbSizeMB": mb,
     });
     println!("{}", serde_json::to_string_pretty(&out).unwrap());
