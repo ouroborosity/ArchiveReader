@@ -325,7 +325,7 @@ export function HomePage({
   return (
     <main className="safe-bottom safe-x mx-auto max-w-7xl px-4 py-8 sm:px-6 space-y-10">
       {/* Continue Reading */}
-      {!searchQuery.trim() && recent.length > 0 && !hasActiveFilters && (
+      {!searchQuery.trim() && recent.length > 0 && (
         <section>
           <div className="mb-4 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs font-semibold tracking-wider text-zinc-400 uppercase">
@@ -652,7 +652,7 @@ export function HomePage({
       </section>
 
       {/* Featured Classics */}
-      {!searchQuery.trim() && !hasActiveFilters && featured.length > 0 && (
+      {!searchQuery.trim() && featured.length > 0 && (
         <section>
           <div className="mb-4 flex items-center gap-2 text-xs font-semibold tracking-wider text-zinc-400 uppercase">
             <Sparkles className="h-3.5 w-3.5 text-amber-400" />

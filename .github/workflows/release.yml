@@ -214,12 +214,34 @@ jobs:
       - name: Initialize Tauri Android project
         run: npm run tauri -- android init --ci
 
-      - name: Allow localhost HTTP in AndroidManifest
+      - name: Allow loopback HTTP in AndroidManifest
         run: |
+          XML_DIR="src-tauri/gen/android/app/src/main/res/xml"
+          mkdir -p "$XML_DIR"
+          cat <<'EOF' > "$XML_DIR/network_security_config.xml"
+          <?xml version="1.0" encoding="utf-8"?>
+          <network-security-config>
+              <base-config cleartextTrafficPermitted="false" />
+              <domain-config cleartextTrafficPermitted="true">
+                  <domain includeSubdomains="false">127.0.0.1</domain>
+                  <domain includeSubdomains="false">localhost</domain>
+              </domain-config>
+          </network-security-config>
+          EOF
+
           MANIFEST="src-tauri/gen/android/app/src/main/AndroidManifest.xml"
-          if ! grep -q 'usesCleartextTraffic' "$MANIFEST"; then
-            sed -i 's/<application/<application android:usesCleartextTraffic="true"/' "$MANIFEST"
+          sed -i 's/android:usesCleartextTraffic="[^"]*"//g' "$MANIFEST"
+          if ! grep -q 'android:networkSecurityConfig' "$MANIFEST"; then
+            sed -i 's/<application/<application android:networkSecurityConfig="@xml\/network_security_config"/' "$MANIFEST"
           fi
+
+          if ! grep -q 'android:networkSecurityConfig="@xml/network_security_config"' "$MANIFEST"; then
+            echo "Failed to configure android:networkSecurityConfig in $MANIFEST"
+            cat "$MANIFEST"
+            exit 1
+          fi
+          echo "Patched $MANIFEST:"
+          grep -n -A 5 '<application' "$MANIFEST"
 
       - name: Build Android APK (aarch64)
         run: |
