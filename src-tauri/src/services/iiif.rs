@@ -336,7 +336,8 @@ impl IiifService {
     pub fn new() -> Self {
         let client = Client::builder()
             .redirect(Policy::limited(10))
-            .timeout(Duration::from_secs(30))
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(20))
             .pool_max_idle_per_host(8)
             .tcp_keepalive(Duration::from_secs(30))
             .build()
@@ -399,9 +400,10 @@ impl IiifService {
                     .header("Accept", "application/json")
             },
             RetryOptions {
-                retries: 1,
-                timeout_ms: Some(20_000),
-                ..Default::default()
+                retries: 0,
+                base_delay_ms: 400,
+                timeout_ms: Some(10_000),
+                max_retry_wait_ms: Some(2_000),
             },
         )
         .await
@@ -446,8 +448,9 @@ impl IiifService {
             },
             RetryOptions {
                 retries: 1,
-                timeout_ms: Some(25_000),
-                ..Default::default()
+                base_delay_ms: 500,
+                timeout_ms: Some(15_000),
+                max_retry_wait_ms: Some(2_500),
             },
         )
         .await?;
@@ -542,8 +545,9 @@ impl IiifService {
             |c, u| c.get(u).header("User-Agent", USER_AGENT),
             RetryOptions {
                 retries: 1,
-                timeout_ms: Some(25_000),
-                ..Default::default()
+                base_delay_ms: 500,
+                timeout_ms: Some(15_000),
+                max_retry_wait_ms: Some(2_500),
             },
         )
         .await
@@ -618,30 +622,31 @@ impl IiifService {
             .collect::<Vec<_>>()
             .join("/");
 
-        let book_reader_opts = if sub_prefix.contains('#') {
-            self.fetch_book_reader_opts(&root_id, &sub_prefix).await
-        } else {
-            None
-        };
-
         let scandata_url = format!(
             "https://archive.org/download/{}/{}_scandata.xml",
             urlencoding::encode(&root_id),
             encoded_sub_prefix
         );
 
-        if let Ok(res) = fetch_with_retry(
+        let scandata_fut = fetch_with_retry(
             &self.client,
             &scandata_url,
             |c, u| c.get(u).header("User-Agent", USER_AGENT),
             RetryOptions {
-                retries: 2,
-                timeout_ms: Some(25_000),
-                ..Default::default()
+                retries: 1,
+                base_delay_ms: 500,
+                timeout_ms: Some(15_000),
+                max_retry_wait_ms: Some(2_500),
             },
-        )
-        .await
-        {
+        );
+
+        let (book_reader_opts, scandata_res) = if sub_prefix.contains('#') {
+            tokio::join!(self.fetch_book_reader_opts(&root_id, &sub_prefix), scandata_fut)
+        } else {
+            (None, scandata_fut.await)
+        };
+
+        if let Ok(res) = scandata_res {
             if res.status().is_success() {
                 if let Ok(xml) = res.text().await {
                     let pages =
@@ -671,9 +676,10 @@ impl IiifService {
                     .header("Accept", "application/json")
             },
             RetryOptions {
-                retries: 2,
-                timeout_ms: Some(25_000),
-                ..Default::default()
+                retries: 1,
+                base_delay_ms: 500,
+                timeout_ms: Some(15_000),
+                max_retry_wait_ms: Some(2_500),
             },
         )
         .await?;
@@ -815,9 +821,10 @@ impl IiifService {
                     .header("Accept", "application/json")
             },
             RetryOptions {
-                retries: 2,
-                timeout_ms: Some(30_000),
-                ..Default::default()
+                retries: 1,
+                base_delay_ms: 500,
+                timeout_ms: Some(12_000),
+                max_retry_wait_ms: Some(2_500),
             },
         )
         .await;
@@ -972,6 +979,7 @@ impl IiifService {
                     Vec::new()
                 };
 
+                let is_composite = identifier.contains('/');
                 let iiif_id = format!("{}${page_index}", encode_iiif_identifier(identifier));
                 let mut urls = Vec::new();
                 if service_id.as_deref().is_some_and(|s| s.contains("%23"))
@@ -987,28 +995,41 @@ impl IiifService {
                         urls.push(br);
                     }
                 }
-                urls.push(format!(
-                    "https://iiif.archive.org/iiif/{iiif_id}/full/{clamped_width},/0/default.jpg"
-                ));
-                urls.push(format!(
-                    "https://iiif.archive.org/iiif/{iiif_id}/full/full/0/default.jpg"
-                ));
+                if !is_composite {
+                    urls.push(format!(
+                        "https://iiif.archive.org/iiif/{iiif_id}/full/{clamped_width},/0/default.jpg"
+                    ));
+                    urls.push(format!(
+                        "https://iiif.archive.org/iiif/{iiif_id}/full/full/0/default.jpg"
+                    ));
+                }
 
+                let mut skip_heavy_max = false;
                 for url in urls {
+                    if skip_heavy_max && url.contains("/full/max/") {
+                        continue;
+                    }
                     let res_opt = fetch_with_retry_limited(
                         &self.client,
                         &url,
                         |c, u| c.get(u).header("User-Agent", USER_AGENT),
                         &self.page_semaphore,
                         RetryOptions {
-                            retries: 2,
-                            timeout_ms: Some(30_000),
-                            ..Default::default()
+                            retries: 1,
+                            base_delay_ms: 400,
+                            timeout_ms: Some(15_000),
+                            max_retry_wait_ms: Some(2_500),
                         },
                     )
                     .await;
                     if let Ok(res) = res_opt {
-                        if res.status().is_success() {
+                        let status = res.status();
+                        if status == reqwest::StatusCode::TOO_MANY_REQUESTS
+                            || status == reqwest::StatusCode::SERVICE_UNAVAILABLE
+                        {
+                            skip_heavy_max = true;
+                        }
+                        if status.is_success() {
                             let ct = res
                                 .headers()
                                 .get("content-type")
@@ -1025,6 +1046,9 @@ impl IiifService {
                                 return Ok((buf, ct));
                             }
                         }
+                    } else if url.contains(&format!("/full/{clamped_width},/")) {
+                        // Timed out or network failed on resized image; avoid piling onto heavier /full/max/.
+                        skip_heavy_max = true;
                     }
                 }
 

@@ -287,6 +287,7 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
   useEffect(() => {
     if (!manifest || viewMode === 'scroll' || visiblePages.length === 0) return;
     let cancelled = false;
+    const activeImages: HTMLImageElement[] = [];
     const loadingTimer = setTimeout(() => {
       if (!cancelled) setSpreadLoading(true);
     }, 180);
@@ -294,7 +295,12 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
     const loadPage = (pageIdx: number) =>
       new Promise<void>((resolve) => {
         const img = new Image();
+        activeImages.push(img);
         img.onload = () => {
+          if (cancelled) {
+            resolve();
+            return;
+          }
           if (typeof img.decode === 'function') {
             img.decode().catch(() => {}).finally(resolve);
           } else {
@@ -315,6 +321,11 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
     return () => {
       cancelled = true;
       clearTimeout(loadingTimer);
+      for (const img of activeImages) {
+        img.onload = null;
+        img.onerror = null;
+        img.src = '';
+      }
     };
   }, [identifier, manifest, viewMode, visiblePages, requestedWidth]);
 
@@ -327,6 +338,7 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
       displayedSpread.pages.every((p, idx) => p === visiblePages[idx]);
     if (!activeReady) return;
 
+    const prefetchImages: HTMLImageElement[] = [];
     const timer = setTimeout(() => {
       const toPrefetch = [
         currentPage - 1,
@@ -339,10 +351,18 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
       for (const p of toPrefetch) {
         const img = new Image();
         img.src = `/api/reader/${encodeURIComponent(identifier)}/page/${p}?w=${baseWidth}`;
+        prefetchImages.push(img);
       }
     }, 350);
 
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      for (const img of prefetchImages) {
+        img.onload = null;
+        img.onerror = null;
+        img.src = '';
+      }
+    };
   }, [identifier, manifest, currentPage, visiblePages, displayedSpread, viewMode, baseWidth]);
 
   const goPrev = useCallback(() => {
@@ -933,7 +953,12 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
             }}
           >
             {!displayedSpread ? (
-              <Loader2 className="h-6 w-6 animate-spin text-amber-400" />
+              <div className="flex flex-col items-center gap-3 text-center text-zinc-400">
+                <Loader2 className="h-6 w-6 animate-spin text-amber-400" />
+                <span className="text-xs">
+                  Loading {visiblePages.length > 1 ? `pages ${visiblePages[0] + 1}–${visiblePages[visiblePages.length - 1] + 1}` : `page ${(visiblePages[0] ?? currentPage) + 1}`}...
+                </span>
+              </div>
             ) : (
               displayedSpread.pages.map((pageIdx) => {
                 const pageMeta = manifest.pages[pageIdx];
