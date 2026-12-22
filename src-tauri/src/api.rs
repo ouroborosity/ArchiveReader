@@ -493,12 +493,74 @@ async fn issue_patch(
     (StatusCode::OK, Json(json!({ "issue": updated })))
 }
 
+fn get_ui_preferences(user_db: &UserDb) -> Value {
+    let raw = user_db.get_app_setting("ui_preferences");
+    let parsed: Value = raw
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok())
+        .filter(|v: &Value| v.is_object())
+        .unwrap_or_else(|| json!({}));
+
+    let home_sort = parsed
+        .get("homeSort")
+        .and_then(Value::as_str)
+        .filter(|s| matches!(*s, "popular" | "issues" | "name" | "year"))
+        .unwrap_or("popular");
+    let home_pack = parsed.get("homePack").and_then(Value::as_str);
+    let home_filters = parsed
+        .get("homeFilters")
+        .filter(|v| v.is_object())
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let show_gaps = parsed
+        .get("showGaps")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+
+    let mut out = json!({
+        "homeSort": home_sort,
+        "homeFilters": home_filters,
+        "showGaps": show_gaps,
+    });
+    if let Some(pack) = home_pack {
+        out["homePack"] = json!(pack);
+    }
+    out
+}
+
+fn save_ui_preferences(user_db: &UserDb, patch: &UiPreferencesPatch) -> Value {
+    let mut current = get_ui_preferences(user_db);
+    if let Value::Object(ref mut map) = current {
+        if let Some(ref sort) = patch.home_sort {
+            if matches!(sort.as_str(), "popular" | "issues" | "name" | "year") {
+                map.insert("homeSort".to_string(), json!(sort));
+            }
+        }
+        if let Some(ref pack) = patch.home_pack {
+            map.insert("homePack".to_string(), json!(pack));
+        }
+        if let Some(ref filters) = patch.home_filters {
+            if filters.is_object() {
+                map.insert("homeFilters".to_string(), filters.clone());
+            }
+        }
+        if let Some(show_gaps) = patch.show_gaps {
+            map.insert("showGaps".to_string(), json!(show_gaps));
+        }
+    }
+    if let Ok(serialized) = serde_json::to_string(&current) {
+        user_db.set_app_setting("ui_preferences", &serialized);
+    }
+    current
+}
+
 async fn settings_get(State(state): State<AppState>) -> Json<Value> {
     Json(json!({
         "appVersion": env!("CARGO_PKG_VERSION"),
         "cache": state.cache.get_cache_settings(&state.user_db),
         "cacheStats": state.cache.get_cache_stats(&state.paths),
         "readingHistoryCount": state.user_db.get_reading_history_count(),
+        "preferences": get_ui_preferences(&state.user_db),
     }))
 }
 
@@ -510,24 +572,42 @@ struct CachePatchInner {
 }
 
 #[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct UiPreferencesPatch {
+    home_sort: Option<String>,
+    home_pack: Option<String>,
+    home_filters: Option<Value>,
+    show_gaps: Option<bool>,
+}
+
+#[derive(Deserialize, Default)]
 struct SettingsPutBody {
     cache: Option<CachePatchInner>,
+    preferences: Option<UiPreferencesPatch>,
 }
 
 async fn settings_put(
     State(state): State<AppState>,
     body: Option<Json<SettingsPutBody>>,
 ) -> Json<Value> {
-    let patch = body.and_then(|b| b.0.cache).unwrap_or_default();
-    let cache = state.cache.save_cache_settings(
-        &state.user_db,
-        &state.paths,
-        patch.covers_limit_mb,
-        patch.pages_limit_mb,
-    );
+    let body = body.map(|b| b.0).unwrap_or_default();
+    let cache = match body.cache {
+        Some(patch) => state.cache.save_cache_settings(
+            &state.user_db,
+            &state.paths,
+            patch.covers_limit_mb,
+            patch.pages_limit_mb,
+        ),
+        None => state.cache.get_cache_settings(&state.user_db),
+    };
+    let preferences = match body.preferences {
+        Some(ref patch) => save_ui_preferences(&state.user_db, patch),
+        None => get_ui_preferences(&state.user_db),
+    };
     Json(json!({
         "cache": cache,
         "cacheStats": state.cache.get_cache_stats(&state.paths),
+        "preferences": preferences,
     }))
 }
 

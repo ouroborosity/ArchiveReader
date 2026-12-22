@@ -1,5 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, type AppUpdateInfo, type CatalogStatus } from './api';
+import {
+  api,
+  type AppUpdateInfo,
+  type CatalogStatus,
+  type HomeSort,
+  type SearchFilters,
+  type UiPreferences,
+} from './api';
+import { AboutModal } from './components/AboutModal';
 import { HomePage } from './components/HomePage';
 import { ReaderPage } from './components/ReaderPage';
 import { SeriesPage } from './components/SeriesPage';
@@ -49,12 +57,42 @@ export function App() {
   const [route, setRoute] = useState<Route>(parseLocation);
   const [searchQuery, setSearchQuery] = useState('');
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [aboutOpen, setAboutOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>('cache');
+  const [appVersion, setAppVersion] = useState<string | null>(null);
+  const [prefsLoaded, setPrefsLoaded] = useState(false);
+  const [homeSort, setHomeSort] = useState<HomeSort>('popular');
+  const [homePack, setHomePack] = useState<string | undefined>(undefined);
+  const [homeFilters, setHomeFilters] = useState<SearchFilters>({});
+  const [showGaps, setShowGaps] = useState(true);
   const [catalogStatus, setCatalogStatus] = useState<CatalogStatus | null>(null);
   const [appUpdate, setAppUpdate] = useState<AppUpdateInfo | null>(null);
   const [refreshTrigger, setRefreshTrigger] = useState(0);
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const autoUpdateRanRef = useRef(false);
+
+  const persistPreferences = (patch: Partial<UiPreferences>) => {
+    void api.updateSettings({ preferences: patch }).catch(() => {});
+  };
+
+  useEffect(() => {
+    void api
+      .getSettings()
+      .then((res) => {
+        setAppVersion(res.appVersion ?? null);
+        const prefs = res.preferences;
+        if (prefs) {
+          if (prefs.homeSort) setHomeSort(prefs.homeSort);
+          if (prefs.homePack !== undefined) setHomePack(prefs.homePack);
+          if (prefs.homeFilters) setHomeFilters(prefs.homeFilters);
+          if (typeof prefs.showGaps === 'boolean') setShowGaps(prefs.showGaps);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        setPrefsLoaded(true);
+      });
+  }, []);
 
   useEffect(() => {
     if (autoUpdateRanRef.current) return;
@@ -168,11 +206,10 @@ export function App() {
           setSettingsInitialTab('cache');
           setSettingsOpen(true);
         }}
+        onOpenAbout={() => setAboutOpen(true)}
+        appVersion={appVersion}
         appUpdate={appUpdate}
-        onOpenAppUpdate={() => {
-          setSettingsInitialTab('about');
-          setSettingsOpen(true);
-        }}
+        onOpenAppUpdate={() => setAboutOpen(true)}
         onInstallApp={installPrompt ? () => void handleInstallApp() : undefined}
       />
 
@@ -182,6 +219,22 @@ export function App() {
             searchQuery={searchQuery}
             refreshTrigger={refreshTrigger}
             catalogStatus={catalogStatus}
+            prefsLoaded={prefsLoaded}
+            sort={homeSort}
+            onSortChange={(next) => {
+              setHomeSort(next);
+              persistPreferences({ homeSort: next });
+            }}
+            activePack={homePack}
+            onActivePackChange={(next) => {
+              setHomePack(next);
+              persistPreferences({ homePack: next });
+            }}
+            filters={homeFilters}
+            onFiltersChange={(next) => {
+              setHomeFilters(next);
+              persistPreferences({ homeFilters: next });
+            }}
             onOpenSeries={openSeries}
             onOpenReader={openReader}
           />
@@ -191,6 +244,11 @@ export function App() {
           <SeriesPage
             seriesId={route.id}
             nameHint={route.nameHint}
+            showGaps={showGaps}
+            onShowGapsChange={(next) => {
+              setShowGaps(next);
+              persistPreferences({ showGaps: next });
+            }}
             onBack={() => navigate('/')}
             onOpenReader={openReader}
           />
@@ -250,6 +308,12 @@ export function App() {
         catalogStatus={catalogStatus}
         onStatusChange={setCatalogStatus}
         onCatalogUpdated={() => setRefreshTrigger((n) => n + 1)}
+      />
+
+      <AboutModal
+        open={aboutOpen}
+        onClose={() => setAboutOpen(false)}
+        appVersion={appVersion}
         appUpdate={appUpdate}
         onAppUpdateChange={setAppUpdate}
       />

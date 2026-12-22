@@ -4,9 +4,7 @@ import {
   Clock,
   Database,
   Download,
-  ExternalLink,
   HardDrive,
-  Info,
   Loader2,
   RefreshCw,
   Settings,
@@ -15,13 +13,12 @@ import {
 } from 'lucide-react';
 import {
   api,
-  type AppUpdateInfo,
   type CacheStats,
   type CatalogPackEntry,
   type CatalogStatus,
 } from '../api';
 
-export type SettingsTab = 'catalog' | 'cache' | 'history' | 'about';
+export type SettingsTab = 'catalog' | 'cache' | 'history';
 
 interface SettingsModalProps {
   open: boolean;
@@ -31,8 +28,6 @@ interface SettingsModalProps {
   catalogStatus?: CatalogStatus | null;
   onStatusChange?: (status: CatalogStatus) => void;
   onCatalogUpdated?: () => void;
-  appUpdate?: AppUpdateInfo | null;
-  onAppUpdateChange?: (info: AppUpdateInfo) => void;
 }
 
 const PRESET_LIMITS_MB = [
@@ -60,8 +55,6 @@ export function SettingsModal({
   catalogStatus,
   onStatusChange,
   onCatalogUpdated,
-  appUpdate,
-  onAppUpdateChange,
 }: SettingsModalProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const prevOpenRef = useRef(false);
@@ -71,11 +64,9 @@ export function SettingsModal({
   const [coversLimitMb, setCoversLimitMb] = useState(250);
   const [pagesLimitMb, setPagesLimitMb] = useState(250);
   const [stats, setStats] = useState<CacheStats | null>(null);
-  const [appVersion, setAppVersion] = useState<string | null>(null);
   const [readingHistoryCount, setReadingHistoryCount] = useState(0);
   const [confirmWipeHistory, setConfirmWipeHistory] = useState(false);
   const [wipingHistory, setWipingHistory] = useState(false);
-  const [manifestUrl, setManifestUrl] = useState(catalogStatus?.manifestUrl ?? '');
   const [checkingCatalog, setCheckingCatalog] = useState(false);
   const [updatingCatalog, setUpdatingCatalog] = useState(false);
   const [busyPackId, setBusyPackId] = useState<string | null>(null);
@@ -84,16 +75,6 @@ export function SettingsModal({
   const [remoteError, setRemoteError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [checkingAppUpdate, setCheckingAppUpdate] = useState(false);
-  const [installingAppUpdate, setInstallingAppUpdate] = useState(false);
-  const [restartingApp, setRestartingApp] = useState(false);
-  const [appUpdateMessage, setAppUpdateMessage] = useState<string | null>(null);
-  const [appUpdateError, setAppUpdateError] = useState<string | null>(null);
-  const [localAppUpdate, setLocalAppUpdate] = useState<AppUpdateInfo | null>(appUpdate ?? null);
-
-  useEffect(() => {
-    setLocalAppUpdate(appUpdate ?? null);
-  }, [appUpdate]);
 
   useEffect(() => {
     if (open && !prevOpenRef.current) {
@@ -101,12 +82,6 @@ export function SettingsModal({
     }
     prevOpenRef.current = open;
   }, [open, initialTab]);
-
-  useEffect(() => {
-    if (catalogStatus?.manifestUrl) {
-      setManifestUrl(catalogStatus.manifestUrl);
-    }
-  }, [catalogStatus?.manifestUrl]);
 
   useEffect(() => {
     if (!open) return;
@@ -122,7 +97,6 @@ export function SettingsModal({
         setCoversLimitMb(res.cache.coversLimitMb);
         setPagesLimitMb(res.cache.pagesLimitMb);
         setStats(res.cacheStats);
-        setAppVersion(res.appVersion ?? null);
         setReadingHistoryCount(res.readingHistoryCount ?? 0);
       })
       .catch((err) => {
@@ -190,46 +164,13 @@ export function SettingsModal({
 
   if (!open) return null;
 
-  const handleCheckAppUpdate = async () => {
-    setCheckingAppUpdate(true);
-    setAppUpdateError(null);
-    setAppUpdateMessage(null);
-    try {
-      const res = await api.checkAppUpdate(true);
-      setLocalAppUpdate(res);
-      onAppUpdateChange?.(res);
-      if (!res.updateAvailable) {
-        setAppUpdateMessage(`You're running the latest version (v${res.currentVersion}).`);
-      }
-    } catch (err) {
-      setAppUpdateError(err instanceof Error ? err.message : 'Unable to check for app updates');
-    } finally {
-      setCheckingAppUpdate(false);
-    }
-  };
-
-  const handleInstallAppUpdate = async () => {
-    setInstallingAppUpdate(true);
-    setAppUpdateError(null);
-    setAppUpdateMessage(null);
-    try {
-      await api.installAppUpdate();
-      setRestartingApp(true);
-      setAppUpdateMessage('Update downloaded. Restarting ArchiveReader...');
-    } catch (err) {
-      setAppUpdateError(err instanceof Error ? err.message : 'Failed to install update');
-      setInstallingAppUpdate(false);
-    }
-  };
-
   const handleCheckCatalog = async () => {
     setCheckingCatalog(true);
     setError(null);
     setMessage(null);
     try {
-      await api.saveCatalogSettings(manifestUrl);
       await refreshPacks(true);
-      const res = await api.checkCatalogUpdate(manifestUrl);
+      const res = await api.checkCatalogUpdate();
       if (!res.updateAvailable) {
         setMessage('All installed catalog packs are up to date.');
       } else {
@@ -252,7 +193,7 @@ export function SettingsModal({
     setError(null);
     setMessage(null);
     try {
-      const res = await api.installCatalogPack(packId, manifestUrl);
+      const res = await api.installCatalogPack(packId);
       const next = await api.getCatalogStatus();
       onStatusChange?.(next);
       onCatalogUpdated?.();
@@ -292,7 +233,7 @@ export function SettingsModal({
     setError(null);
     setMessage(null);
     try {
-      const res = await api.applyCatalogUpdate(manifestUrl);
+      const res = await api.applyCatalogUpdate();
       const next = await api.getCatalogStatus();
       onStatusChange?.(next);
       onCatalogUpdated?.();
@@ -445,105 +386,92 @@ export function SettingsModal({
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/70 p-4 pt-6 backdrop-blur-sm sm:pt-[8vh]"
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-label="Settings"
         onClick={(e) => e.stopPropagation()}
-        className="max-h-[85vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-zinc-800 bg-[#171a21] p-6 shadow-2xl"
+        className="flex max-h-[85vh] w-full max-w-lg flex-col rounded-2xl border border-zinc-800 bg-[#171a21] shadow-2xl"
       >
-        <div className="flex items-start justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-500/15 text-amber-400">
-              <Settings className="h-5 w-5" />
+        <div className="shrink-0 p-6 pb-0">
+          <div className="flex items-start justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-500/15 text-amber-400">
+                <Settings className="h-5 w-5" />
+              </div>
+              <div>
+                <h2 className="text-lg font-semibold text-zinc-100">Settings</h2>
+                <p className="text-xs text-zinc-400">Configure local storage and app preferences</p>
+              </div>
             </div>
-            <div>
-              <h2 className="text-lg font-semibold text-zinc-100">Settings</h2>
-              <p className="text-xs text-zinc-400">Configure local storage and app preferences</p>
-            </div>
+            <button
+              onClick={onClose}
+              aria-label="Close settings"
+              className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
+            >
+              <X className="h-4 w-4" />
+            </button>
           </div>
-          <button
-            onClick={onClose}
-            aria-label="Close settings"
-            className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
-          >
-            <X className="h-4 w-4" />
-          </button>
+
+          {/* Category Tabs */}
+          <div className="mt-5 flex flex-wrap items-center gap-1.5 border-b border-zinc-800 pb-3">
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('catalog');
+                setMessage(null);
+                setError(null);
+              }}
+              className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                activeTab === 'catalog'
+                  ? 'bg-zinc-800 text-amber-300'
+                  : 'text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-200'
+              }`}
+            >
+              <Database className="h-3.5 w-3.5" />
+              Catalog
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('cache');
+                setMessage(null);
+                setError(null);
+              }}
+              className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                activeTab === 'cache'
+                  ? 'bg-zinc-800 text-amber-300'
+                  : 'text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-200'
+              }`}
+            >
+              <HardDrive className="h-3.5 w-3.5" />
+              Storage &amp; Cache
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('history');
+                setConfirmWipeHistory(false);
+                setMessage(null);
+                setError(null);
+              }}
+              className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                activeTab === 'history'
+                  ? 'bg-zinc-800 text-amber-300'
+                  : 'text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-200'
+              }`}
+            >
+              <Clock className="h-3.5 w-3.5" />
+              Reading History
+            </button>
+          </div>
         </div>
 
-        {/* Category Tabs */}
-        <div className="mt-5 flex flex-wrap items-center gap-1.5 border-b border-zinc-800 pb-3">
-          <button
-            type="button"
-            onClick={() => {
-              setActiveTab('catalog');
-              setMessage(null);
-              setError(null);
-            }}
-            className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-              activeTab === 'catalog'
-                ? 'bg-zinc-800 text-amber-300'
-                : 'text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-200'
-            }`}
-          >
-            <Database className="h-3.5 w-3.5" />
-            Catalog
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setActiveTab('cache');
-              setMessage(null);
-              setError(null);
-            }}
-            className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-              activeTab === 'cache'
-                ? 'bg-zinc-800 text-amber-300'
-                : 'text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-200'
-            }`}
-          >
-            <HardDrive className="h-3.5 w-3.5" />
-            Storage &amp; Cache
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setActiveTab('history');
-              setConfirmWipeHistory(false);
-              setMessage(null);
-              setError(null);
-            }}
-            className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-              activeTab === 'history'
-                ? 'bg-zinc-800 text-amber-300'
-                : 'text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-200'
-            }`}
-          >
-            <Clock className="h-3.5 w-3.5" />
-            Reading History
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setActiveTab('about');
-              setMessage(null);
-              setError(null);
-            }}
-            className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-              activeTab === 'about'
-                ? 'bg-zinc-800 text-amber-300'
-                : 'text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-200'
-            }`}
-          >
-            <Info className="h-3.5 w-3.5" />
-            About &amp; Legal
-          </button>
-        </div>
-
+        <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-6 pt-4">
         {activeTab === 'catalog' && (
-          <div className="mt-4 space-y-4">
+          <div className="space-y-4">
             <div className="rounded-xl border border-zinc-800/80 bg-zinc-900/60 p-4 space-y-2 text-sm">
               <div className="flex justify-between gap-3">
                 <span className="text-zinc-400">Installed Catalog</span>
@@ -564,11 +492,26 @@ export function SettingsModal({
             </div>
 
             <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <h3 className="text-xs font-semibold tracking-wider text-zinc-400 uppercase">
-                  Catalog Packs
-                </h3>
-                {loadingPacks && <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-400" />}
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <h3 className="text-xs font-semibold tracking-wider text-zinc-400 uppercase">
+                    Catalog Packs
+                  </h3>
+                  {loadingPacks && <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-400" />}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleCheckCatalog()}
+                  disabled={checkingCatalog || updatingCatalog || busyPackId !== null}
+                  className="flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:border-amber-500/40 hover:text-amber-300 disabled:opacity-50"
+                >
+                  {checkingCatalog ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="h-3.5 w-3.5" />
+                  )}
+                  Check for Updates
+                </button>
               </div>
 
               {remoteError && (
@@ -579,10 +522,10 @@ export function SettingsModal({
 
               {packsList.length === 0 && !loadingPacks ? (
                 <div className="rounded-xl border border-dashed border-zinc-800 p-6 text-center text-xs text-zinc-400">
-                  No catalog packs found. Check your manifest URL and click <strong>Check for Update</strong>.
+                  No catalog packs found. Click <strong>Check for Updates</strong> to load available packs.
                 </div>
               ) : (
-                <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
+                <div className="space-y-2">
                   {packsList.map((pack) => {
                     const isBusy = busyPackId === pack.id;
                     return (
@@ -658,22 +601,10 @@ export function SettingsModal({
               )}
             </div>
 
-            <div className="space-y-1.5">
-              <label className="block text-xs font-medium text-zinc-400">
-                Catalog Manifest URL (or local path)
-              </label>
-              <input
-                type="text"
-                value={manifestUrl}
-                onChange={(e) => setManifestUrl(e.target.value)}
-                placeholder="https://github.com/ouroborosity/ArchiveReader/releases/download/catalog-latest/catalog-manifest.json"
-                className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 font-mono-code text-xs text-zinc-100 outline-none focus:border-amber-500"
-              />
-              <p className="text-xs text-zinc-500">
-                Each pack is a read-only SQLite file; reading progress &amp; bookmarks stay safely in{' '}
-                <code className="font-mono-code text-zinc-400">user.db</code> even if you remove a pack.
-              </p>
-            </div>
+            <p className="text-xs text-zinc-500">
+              Each pack is a read-only SQLite file; reading progress &amp; bookmarks stay safely in{' '}
+              <code className="font-mono-code text-zinc-400">user.db</code> even if you remove a pack.
+            </p>
 
             {message && (
               <div className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
@@ -696,19 +627,6 @@ export function SettingsModal({
               >
                 Close
               </button>
-              <button
-                type="button"
-                onClick={() => void handleCheckCatalog()}
-                disabled={checkingCatalog || updatingCatalog || busyPackId !== null}
-                className="flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-3.5 py-2 text-xs font-medium text-zinc-200 hover:border-amber-500/40 hover:text-amber-300 disabled:opacity-50"
-              >
-                {checkingCatalog ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <RefreshCw className="h-3.5 w-3.5" />
-                )}
-                Check for Update
-              </button>
               {packsList.some((p) => p.updateAvailable) && (
                 <button
                   type="button"
@@ -729,7 +647,7 @@ export function SettingsModal({
         )}
 
         {activeTab === 'cache' && (
-          <div className="mt-4 space-y-4">
+          <div className="space-y-4">
             {loading ? (
               <div className="flex items-center justify-center py-10 text-zinc-400">
                 <Loader2 className="h-5 w-5 animate-spin text-amber-400" />
@@ -815,7 +733,7 @@ export function SettingsModal({
         )}
 
         {activeTab === 'history' && (
-          <div className="mt-4 space-y-4">
+          <div className="space-y-4">
             <div className="rounded-xl border border-zinc-800/80 bg-zinc-900/60 p-4 space-y-3">
               <div className="flex items-start justify-between gap-3">
                 <div>
@@ -911,201 +829,7 @@ export function SettingsModal({
             </div>
           </div>
         )}
-
-        {activeTab === 'about' && (
-          <div className="mt-4 space-y-4">
-            <div className="flex items-center justify-between rounded-xl border border-zinc-800/80 bg-zinc-900/60 px-4 py-3 text-xs">
-              <span className="font-medium text-zinc-200">ArchiveReader</span>
-              <span className="rounded-md bg-amber-500/15 px-2 py-0.5 font-mono-code font-medium text-amber-300 ring-1 ring-amber-500/30">
-                {appVersion ? `v${appVersion}` : 'Local build'}
-              </span>
-            </div>
-
-            <div className="rounded-xl border border-zinc-800/80 bg-zinc-900/60 p-4 space-y-3">
-              <div className="flex items-center justify-between gap-3">
-                <div>
-                  <div className="text-sm font-medium text-zinc-100">App Updates</div>
-                  <div className="text-xs text-zinc-400">
-                    {localAppUpdate?.updateAvailable
-                      ? `Version v${localAppUpdate.latestVersion} is available (installed: v${localAppUpdate.currentVersion}).`
-                      : localAppUpdate
-                        ? `Up to date on v${localAppUpdate.currentVersion}.`
-                        : 'Check GitHub Releases for a newer version.'}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => void handleCheckAppUpdate()}
-                  disabled={checkingAppUpdate || installingAppUpdate || restartingApp}
-                  className="flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800/80 px-2.5 py-1.5 text-xs font-medium text-zinc-200 hover:border-amber-500/40 hover:text-amber-300 disabled:opacity-50"
-                >
-                  {checkingAppUpdate ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <RefreshCw className="h-3.5 w-3.5" />
-                  )}
-                  Check Now
-                </button>
-              </div>
-
-              {localAppUpdate?.updateAvailable && (
-                <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                  {localAppUpdate.canSelfUpdate ? (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => void handleInstallAppUpdate()}
-                        disabled={installingAppUpdate || restartingApp}
-                        className="flex items-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 hover:bg-amber-400 disabled:opacity-50"
-                      >
-                        {installingAppUpdate || restartingApp ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <Download className="h-3.5 w-3.5" />
-                        )}
-                        {restartingApp
-                          ? 'Restarting...'
-                          : installingAppUpdate
-                            ? 'Downloading Update...'
-                            : 'Install Update & Restart'}
-                      </button>
-                      <a
-                        href={localAppUpdate.downloadUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800/80 px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-700"
-                      >
-                        <ExternalLink className="h-3.5 w-3.5" />
-                        Download ZIP
-                      </a>
-                    </>
-                  ) : (
-                    <a
-                      href={localAppUpdate.downloadUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 hover:bg-amber-400"
-                    >
-                      <Download className="h-3.5 w-3.5" />
-                      Download Update (v{localAppUpdate.latestVersion})
-                    </a>
-                  )}
-                </div>
-              )}
-
-              {appUpdateMessage && (
-                <div className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
-                  {restartingApp ? (
-                    <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
-                  ) : (
-                    <CheckCircle2 className="h-4 w-4 shrink-0" />
-                  )}
-                  <span>{appUpdateMessage}</span>
-                </div>
-              )}
-
-              {appUpdateError && (
-                <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
-                  {appUpdateError}
-                </div>
-              )}
-            </div>
-
-            <div className="rounded-xl border border-zinc-800/80 bg-zinc-900/60 p-4 space-y-2">
-              <div className="text-sm font-medium text-zinc-100">
-                Disclaimer &amp; Non-Affiliation
-              </div>
-              <p className="text-xs leading-relaxed text-zinc-400">
-                ArchiveReader is an independent, unofficial client and is not affiliated with or
-                endorsed by the Internet Archive or any magazine publisher. ArchiveReader hosts no
-                magazine scans or copyrighted media; catalog snapshots contain only bibliographic
-                metadata, and all covers and pages are streamed directly from Internet Archive to
-                your device.
-              </p>
-              <p className="text-xs leading-relaxed text-zinc-400">
-                Copyright status of items on Internet Archive varies by publication and jurisdiction.
-                You are responsible for ensuring your use complies with applicable copyright laws and
-                Internet Archive&apos;s Terms of Use.
-              </p>
-            </div>
-
-            <div className="rounded-xl border border-zinc-800/80 bg-zinc-900/60 p-4 space-y-2.5">
-              <div className="text-sm font-medium text-zinc-100">Content &amp; Attribution</div>
-              <ul className="space-y-1.5 text-xs text-zinc-400">
-                <li>
-                  <a
-                    href="https://archive.org/"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 text-amber-400/90 hover:text-amber-300 hover:underline"
-                  >
-                    Internet Archive
-                    <ExternalLink className="h-3 w-3" />
-                  </a>{' '}
-                  — Magazine scans &amp; metadata (
-                  <code className="font-mono-code text-zinc-300">magazine_rack</code>)
-                </li>
-                <li>
-                  <a
-                    href="https://archive.org/about/terms.php"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 text-amber-400/90 hover:text-amber-300 hover:underline"
-                  >
-                    Internet Archive Terms &amp; Copyright Policy
-                    <ExternalLink className="h-3 w-3" />
-                  </a>
-                </li>
-                <li>
-                  <a
-                    href="https://creativecommons.org/licenses/by-sa/4.0/"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 text-amber-400/90 hover:text-amber-300 hover:underline"
-                  >
-                    Wikipedia (CC BY-SA 4.0)
-                    <ExternalLink className="h-3 w-3" />
-                  </a>{' '}
-                  — Magazine guide summaries
-                </li>
-                <li>
-                  <a
-                    href="https://creativecommons.org/publicdomain/zero/1.0/"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 text-amber-400/90 hover:text-amber-300 hover:underline"
-                  >
-                    Wikidata (CC0)
-                    <ExternalLink className="h-3 w-3" />
-                  </a>{' '}
-                  — Structured publication facts
-                </li>
-                <li>
-                  <a
-                    href="https://github.com/ouroborosity/ArchiveReader"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 text-amber-400/90 hover:text-amber-300 hover:underline"
-                  >
-                    ArchiveReader on GitHub
-                    <ExternalLink className="h-3 w-3" />
-                  </a>{' '}
-                  — Source code (MIT)
-                </li>
-              </ul>
-            </div>
-
-            <div className="flex justify-end pt-1">
-              <button
-                type="button"
-                onClick={onClose}
-                className="rounded-lg border border-zinc-800 bg-zinc-900 px-4 py-2 text-xs font-medium text-zinc-300 hover:bg-zinc-800"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        )}
+        </div>
       </div>
     </div>
   );

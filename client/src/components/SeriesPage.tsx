@@ -34,11 +34,20 @@ import { CoverImage } from './CoverImage';
 interface SeriesPageProps {
   seriesId: string;
   nameHint?: string;
+  showGaps: boolean;
+  onShowGapsChange: (show: boolean) => void;
   onBack: () => void;
   onOpenReader: (identifier: string, magazineName?: string) => void;
 }
 
-export function SeriesPage({ seriesId, nameHint, onBack, onOpenReader }: SeriesPageProps) {
+export function SeriesPage({
+  seriesId,
+  nameHint,
+  showGaps,
+  onShowGapsChange,
+  onBack,
+  onOpenReader,
+}: SeriesPageProps) {
   const openIssue = (identifier: string) => onOpenReader(identifier, series?.name);
   const [series, setSeries] = useState<Series | null>(null);
   const [timeline, setTimeline] = useState<SeriesTimeline | null>(null);
@@ -48,7 +57,6 @@ export function SeriesPage({ seriesId, nameHint, onBack, onOpenReader }: SeriesP
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [showGaps, setShowGaps] = useState(true);
   const [hideRestricted, setHideRestricted] = useState(false);
   const [loadingGuide, setLoadingGuide] = useState(false);
   const [unmatchedOpen, setUnmatchedOpen] = useState(false);
@@ -457,7 +465,7 @@ export function SeriesPage({ seriesId, nameHint, onBack, onOpenReader }: SeriesP
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <button
-            onClick={() => setShowGaps((v) => !v)}
+            onClick={() => onShowGapsChange(!showGaps)}
             className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 font-medium transition ${
               showGaps
                 ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'

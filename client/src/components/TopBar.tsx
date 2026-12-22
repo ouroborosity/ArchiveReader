@@ -7,6 +7,8 @@ interface TopBarProps {
   onSearchChange: (q: string) => void;
   onNavigateHome: () => void;
   onOpenSettings: () => void;
+  onOpenAbout: () => void;
+  appVersion?: string | null;
   onInstallApp?: () => void;
   appUpdate?: AppUpdateInfo | null;
   onOpenAppUpdate?: () => void;
@@ -17,6 +19,8 @@ export function TopBar({
   onSearchChange,
   onNavigateHome,
   onOpenSettings,
+  onOpenAbout,
+  appVersion,
   onInstallApp,
   appUpdate,
   onOpenAppUpdate,
@@ -139,6 +143,17 @@ export function TopBar({
               <span>v{appUpdate.latestVersion}</span>
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={onOpenAbout}
+            title="About & Legal"
+            className="flex min-h-10 items-center rounded-lg border border-zinc-800 bg-zinc-900/80 px-2.5 py-2 font-mono-code text-xs font-medium text-zinc-400 transition hover:border-zinc-700 hover:bg-zinc-800 hover:text-amber-300"
+          >
+            {appVersion || appUpdate?.currentVersion
+              ? `v${appVersion ?? appUpdate?.currentVersion}`
+              : 'About'}
+          </button>
 
           <button
             onClick={onOpenSettings}

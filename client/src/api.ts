@@ -309,11 +309,21 @@ export interface CacheStats {
   totalBytes: number;
 }
 
+export type HomeSort = 'popular' | 'issues' | 'name' | 'year';
+
+export interface UiPreferences {
+  homeSort?: HomeSort;
+  homePack?: string;
+  homeFilters?: SearchFilters;
+  showGaps?: boolean;
+}
+
 export interface AppSettingsResponse {
   appVersion?: string;
   cache: CacheSettings;
   cacheStats: CacheStats;
   readingHistoryCount: number;
+  preferences?: UiPreferences;
 }
 
 export interface AppUpdateInfo {
@@ -553,7 +563,7 @@ export const api = {
       { method: 'PUT', body: JSON.stringify(body) }
     ),
   getSettings: () => apiJson<AppSettingsResponse>('/api/settings'),
-  updateSettings: (body: { cache?: Partial<CacheSettings> }) =>
+  updateSettings: (body: { cache?: Partial<CacheSettings>; preferences?: Partial<UiPreferences> }) =>
     apiJson<AppSettingsResponse>('/api/settings', {
       method: 'PUT',
       body: JSON.stringify(body),

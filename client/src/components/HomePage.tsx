@@ -16,6 +16,7 @@ import {
   type AvailableFilters,
   type CatalogStatus,
   type FeaturedMagazine,
+  type HomeSort,
   type IssueSearchHit,
   type RecentReadingItem,
   type SearchFilters,
@@ -28,6 +29,13 @@ interface HomePageProps {
   searchQuery: string;
   refreshTrigger: number;
   catalogStatus: CatalogStatus | null;
+  prefsLoaded: boolean;
+  sort: HomeSort;
+  onSortChange: (sort: HomeSort) => void;
+  activePack: string | undefined;
+  onActivePackChange: (pack: string) => void;
+  filters: SearchFilters;
+  onFiltersChange: (filters: SearchFilters) => void;
   onOpenSeries: (seriesId: string, nameHint?: string) => void;
   onOpenReader: (identifier: string, magazineName?: string) => void;
 }
@@ -49,6 +57,13 @@ export function HomePage({
   searchQuery,
   refreshTrigger,
   catalogStatus,
+  prefsLoaded,
+  sort,
+  onSortChange,
+  activePack,
+  onActivePackChange,
+  filters,
+  onFiltersChange,
   onOpenSeries,
   onOpenReader,
 }: HomePageProps) {
@@ -58,15 +73,13 @@ export function HomePage({
   const [recent, setRecent] = useState<RecentReadingItem[]>([]);
   const [recentTotalCount, setRecentTotalCount] = useState(0);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [sort, setSort] = useState<'popular' | 'issues' | 'name' | 'year'>('popular');
   const [loading, setLoading] = useState(true);
   const [hasLoaded, setHasLoaded] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [retryCount, setRetryCount] = useState(0);
 
   const installedPacks = catalogStatus?.installedPacks ?? [];
-  const [activePack, setActivePack] = useState<string>('');
-  const [filters, setFilters] = useState<SearchFilters>({});
+  const effectivePack = activePack ?? '';
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const [availableFilters, setAvailableFilters] = useState<AvailableFilters>({
     categories: [],
@@ -76,25 +89,30 @@ export function HomePage({
   });
 
   useEffect(() => {
-    if (installedPacks.length === 0) return;
-    setActivePack((prev) => {
-      if (prev && installedPacks.some((p) => p.id === prev)) return prev;
-      if (prev === '' && installedPacks.length > 1) return prev;
-      const def = installedPacks.find((p) => p.defaultInstalled) ?? installedPacks[0];
-      return def ? def.id : '';
-    });
-  }, [installedPacks]);
+    if (!prefsLoaded || installedPacks.length === 0) return;
+    if (activePack && installedPacks.some((p) => p.id === activePack)) return;
+    if (activePack === '' && installedPacks.length > 1) return;
+    const def = installedPacks.find((p) => p.defaultInstalled) ?? installedPacks[0];
+    const nextPack = def ? def.id : '';
+    if (nextPack !== activePack) {
+      onActivePackChange(nextPack);
+    }
+  }, [prefsLoaded, installedPacks, activePack]);
 
-  const handleSelectPack = (nextPack: string) => {
-    setActivePack(nextPack);
-    setFilters((f) => ({
-      ...f,
-      pack: nextPack || undefined,
-      category: undefined,
-    }));
+  const updateFilters = (patch: Partial<SearchFilters>) => {
+    onFiltersChange({ ...filters, ...patch });
   };
 
-  const activePackInfo = installedPacks.find((p) => p.id === activePack) ?? null;
+  const handleSelectPack = (nextPack: string) => {
+    onActivePackChange(nextPack);
+    onFiltersChange({
+      ...filters,
+      pack: nextPack || undefined,
+      category: undefined,
+    });
+  };
+
+  const activePackInfo = installedPacks.find((p) => p.id === effectivePack) ?? null;
 
   const activeFilterCount =
     (filters.decade ? 1 : 0) +
@@ -107,11 +125,12 @@ export function HomePage({
   const hasActiveFilters = activeFilterCount > 0;
 
   useEffect(() => {
+    if (!prefsLoaded) return;
     void api
-      .getFilters(activePack || undefined)
+      .getFilters(effectivePack || undefined)
       .then(setAvailableFilters)
       .catch(() => {});
-  }, [activePack, refreshTrigger]);
+  }, [prefsLoaded, effectivePack, refreshTrigger]);
 
   useEffect(() => {
     let cancelled = false;
@@ -129,6 +148,7 @@ export function HomePage({
   }, [refreshTrigger]);
 
   useEffect(() => {
+    if (!prefsLoaded) return;
     let cancelled = false;
     setLoading(true);
     setLoadError(null);
@@ -137,7 +157,7 @@ export function HomePage({
         api
           .getSeriesList(searchQuery.trim(), sort, {
             ...filters,
-            pack: activePack || undefined,
+            pack: effectivePack || undefined,
           })
           .then((sRes) => {
             if (cancelled) return;
@@ -163,7 +183,7 @@ export function HomePage({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [searchQuery, sort, filters, activePack, refreshTrigger, retryCount]);
+  }, [prefsLoaded, searchQuery, sort, filters, effectivePack, refreshTrigger, retryCount]);
 
   const filterBar = (
     <div className="space-y-2">
@@ -188,7 +208,7 @@ export function HomePage({
 
         {hasActiveFilters && (
           <button
-            onClick={() => setFilters({ pack: activePack || undefined })}
+            onClick={() => onFiltersChange({ pack: effectivePack || undefined })}
             className="flex min-h-10 items-center gap-1 rounded-lg px-2.5 py-2 text-xs text-amber-300 hover:bg-zinc-800"
           >
             <X className="h-3.5 w-3.5" />
@@ -209,7 +229,7 @@ export function HomePage({
 
         <select
           value={filters.decade ?? ''}
-          onChange={(e) => setFilters((f) => ({ ...f, decade: e.target.value || undefined }))}
+          onChange={(e) => updateFilters({ decade: e.target.value || undefined })}
           className="rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-2 text-sm text-zinc-200 outline-none focus:border-amber-500 md:py-1 md:text-xs"
         >
           {DECADE_OPTIONS.map((opt) => (
@@ -223,7 +243,7 @@ export function HomePage({
           value={filters.minIssues ?? 1}
           onChange={(e) => {
             const val = Number(e.target.value);
-            setFilters((f) => ({ ...f, minIssues: val > 1 ? val : undefined }));
+            updateFilters({ minIssues: val > 1 ? val : undefined });
           }}
           className="rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-2 text-sm text-zinc-200 outline-none focus:border-amber-500 md:py-1 md:text-xs"
         >
@@ -236,7 +256,7 @@ export function HomePage({
         {availableFilters.categories.length > 0 && (
           <select
             value={filters.category ?? ''}
-            onChange={(e) => setFilters((f) => ({ ...f, category: e.target.value || undefined }))}
+            onChange={(e) => updateFilters({ category: e.target.value || undefined })}
             className="w-full rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-2 text-sm text-zinc-200 outline-none focus:border-amber-500 md:w-auto md:max-w-[200px] md:py-1 md:text-xs"
           >
             <option value="">All Categories</option>
@@ -251,7 +271,7 @@ export function HomePage({
         {availableFilters.languages.length > 0 && (
           <select
             value={filters.language ?? ''}
-            onChange={(e) => setFilters((f) => ({ ...f, language: e.target.value || undefined }))}
+            onChange={(e) => updateFilters({ language: e.target.value || undefined })}
             className="w-full rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-2 text-sm text-zinc-200 outline-none focus:border-amber-500 md:w-auto md:max-w-[150px] md:py-1 md:text-xs"
           >
             <option value="">All Languages</option>
@@ -266,7 +286,7 @@ export function HomePage({
         {availableFilters.publishers.length > 0 && (
           <select
             value={filters.publisher ?? ''}
-            onChange={(e) => setFilters((f) => ({ ...f, publisher: e.target.value || undefined }))}
+            onChange={(e) => updateFilters({ publisher: e.target.value || undefined })}
             className="w-full rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-2 text-sm text-zinc-200 outline-none focus:border-amber-500 md:w-auto md:max-w-[170px] md:py-1 md:text-xs"
           >
             <option value="">All Publishers</option>
@@ -279,7 +299,7 @@ export function HomePage({
         )}
 
         <button
-          onClick={() => setFilters((f) => ({ ...f, openOnly: !f.openOnly || undefined }))}
+          onClick={() => updateFilters({ openOnly: !filters.openOnly || undefined })}
           className={`min-h-10 rounded-md border px-2.5 py-2 font-medium transition md:min-h-0 md:py-1 ${
             filters.openOnly
               ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
@@ -291,7 +311,7 @@ export function HomePage({
 
         {hasActiveFilters && (
           <button
-            onClick={() => setFilters({ pack: activePack || undefined })}
+            onClick={() => onFiltersChange({ pack: effectivePack || undefined })}
             className="hidden md:flex ml-auto items-center gap-1 rounded-md px-2 py-1 text-amber-300 hover:bg-zinc-800"
           >
             <X className="h-3 w-3" />
@@ -427,7 +447,7 @@ export function HomePage({
             {(['popular', 'issues', 'name', 'year'] as const).map((s) => (
               <button
                 key={s}
-                onClick={() => setSort(s)}
+                onClick={() => onSortChange(s)}
                 className={`whitespace-nowrap rounded-md px-2.5 py-1.5 font-medium transition sm:py-1 ${
                   sort === s
                     ? 'bg-zinc-800 text-amber-300'
@@ -454,7 +474,7 @@ export function HomePage({
                 type="button"
                 onClick={() => handleSelectPack(p.id)}
                 className={`whitespace-nowrap rounded-full border px-3.5 py-1.5 text-xs font-medium transition ${
-                  activePack === p.id
+                  effectivePack === p.id
                     ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
                     : 'border-zinc-800 bg-zinc-900/70 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
                 }`}
@@ -469,7 +489,7 @@ export function HomePage({
               type="button"
               onClick={() => handleSelectPack('')}
               className={`whitespace-nowrap rounded-full border px-3.5 py-1.5 text-xs font-medium transition ${
-                activePack === ''
+                effectivePack === ''
                   ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
                   : 'border-zinc-800 bg-zinc-900/70 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
               }`}
