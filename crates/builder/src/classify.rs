@@ -362,9 +362,15 @@ pub struct PackScoreBreakdown {
 
 fn collection_weight(col_lower: &str) -> f64 {
     match col_lower {
-        "magazine_rack" | "magazines" => 2.5,
+        "magazine_rack" | "magazine_rack_misc" | "magazines" => 2.5,
         "folkscanomy_computer" | "folkscanomy_electronics" | "folkscanomy_science"
         | "computermagazines" | "cinemamagazinesmisc" => 4.0,
+        // Curated genre-specific IA magazine collections are strong, reliable signals
+        // and should outweigh noisy umbrella uploads like `zines_inbox` or `newsletters`.
+        "cinemamagazines" | "gamemagazines" | "videogamemagazines" | "politicalmagazines"
+        | "politicalmagazinesmisc" | "faithmagazines" | "lifestylemagazines"
+        | "lifestylemagazines_misc" | "writingmagazines" | "writingmagazinesmisc"
+        | "humor_magazines" | "kidmagazines" | "travelmagazines" | "artmagazines" => 11.0,
         "pulpmagazinearchive" | "pulps" | "comics" | "comics_inbox" | "zines" | "fanzines"
         | "underground_press" | "newsletters" | "newsletters_inbox" | "catalogs"
         | "trade_catalogs" | "mail_order_catalogs" | "seed_catalogs" | "newspapers"
@@ -757,6 +763,30 @@ mod tests {
         };
         let (pack_id, _) = classify_series(&boletin, &cfg);
         assert_eq!(pack_id, "newspapers");
+
+        let bollettino = SeriesClassificationInput {
+            series_name: "Bollettino Ufficiale - Reg. Friuli Venezia Giulia".into(),
+            collections: HashMap::from([("newsletters".into(), 50), ("magazine_rack".into(), 50)]),
+            tags: HashMap::from([("bollettino ufficiale".into(), 50), ("newsletters".into(), 50)]),
+            sample_titles: vec!["Bollettino Ufficiale 2020".into()],
+            issue_count: 50,
+            ..Default::default()
+        };
+        assert_eq!(classify_series(&bollettino, &cfg).0, "newspapers");
+
+        let am_cine = SeriesClassificationInput {
+            series_name: "American Cinematographer".into(),
+            collections: HashMap::from([
+                ("cinemamagazines".into(), 50),
+                ("magazine_rack".into(), 50),
+                ("newsletters".into(), 38),
+            ]),
+            tags: HashMap::from([("newsletters".into(), 38)]),
+            sample_titles: vec!["American Cinematographer 1990-01".into()],
+            issue_count: 50,
+            ..Default::default()
+        };
+        assert_eq!(classify_series(&am_cine, &cfg).0, "magazines");
     }
 
     #[test]

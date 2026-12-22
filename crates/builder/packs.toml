@@ -18,7 +18,30 @@ description = "General-interest, computing, gaming, science, electronics, entert
 default_installed = true
 export = true
 priority = 10
-collections = ["magazine_rack", "magazines", "computermagazines", "cinemamagazinesmisc", "folkscanomy_computer", "folkscanomy_electronics", "folkscanomy_science"]
+collections = [
+  "magazine_rack",
+  "magazine_rack_misc",
+  "magazines",
+  "computermagazines",
+  "cinemamagazines",
+  "cinemamagazinesmisc",
+  "gamemagazines",
+  "videogamemagazines",
+  "politicalmagazines",
+  "politicalmagazinesmisc",
+  "faithmagazines",
+  "lifestylemagazines",
+  "lifestylemagazines_misc",
+  "writingmagazines",
+  "writingmagazinesmisc",
+  "humor_magazines",
+  "kidmagazines",
+  "travelmagazines",
+  "artmagazines",
+  "folkscanomy_computer",
+  "folkscanomy_electronics",
+  "folkscanomy_science",
+]
 tags = ["computers", "video games", "science", "electronics", "movies", "music", "photography", "aviation", "automotive", "sports", "fashion", "cooking"]
 title_keywords = ["magazine", "review", "monthly", "weekly", "digest", "world", "journal"]
 categories = [
@@ -157,6 +180,7 @@ collections = ["newsletters_inbox", "newsletters", "bulletins"]
 tags = ["newsletters", "newsletter", "bulletin", "bulletins", "user group", "users group", "club", "association", "memorandum", "circular"]
 title_keywords = ["newsletter", "bulletin", "user group", "users group", "club news"]
 weak_title_keywords = ["digest", "dispatch", "circular", "update"]
+exclude_keywords = ["official gazette", "diario oficial", "boletin oficial", "bollettino ufficiale", "journal officiel", "bundesgesetzblatt", "gaceta oficial", "diario da republica", "gazette officielle", "monitorul oficial", "gazzetta ufficiale"]
 categories = [
   "Computing & User Groups",
   "Clubs & Hobbies",
@@ -216,8 +240,8 @@ default_installed = false
 export = false
 priority = 70
 collections = ["newspapers", "pub_newspapers"]
-tags = ["newspaper", "newspapers", "daily newspaper", "official gazette", "gazette", "diario oficial", "boletin oficial"]
-title_keywords = ["diario oficial", "boletin oficial", "official gazette", "gazzetta ufficiale", "newspaper", "times-news", "times news", "lopinione", "l'opinione", "daily gazette", "daily herald", "daily chronicle", "evening post"]
+tags = ["newspaper", "newspapers", "daily newspaper", "official gazette", "gazette", "diario oficial", "boletin oficial", "bollettino ufficiale", "journal officiel", "bundesgesetzblatt", "gaceta oficial", "diario da republica", "gazette officielle", "monitorul oficial"]
+title_keywords = ["diario oficial", "boletin oficial", "bollettino ufficiale", "journal officiel", "bundesgesetzblatt", "gaceta oficial", "diario da republica", "gazette officielle", "monitorul oficial", "official gazette", "gazzetta ufficiale", "newspaper", "times-news", "times news", "lopinione", "l'opinione", "daily gazette", "daily herald", "daily chronicle", "evening post"]
 categories = ["General"]
 
 [packs.category_rules]
