@@ -214,6 +214,8 @@ pub async fn run_scrape(
                     .collect();
                 db.apply_series_metadata_batch(&meta)
                     .map_err(|e| e.to_string())?;
+                db.apply_issue_metadata_batch(&parsed)
+                    .map_err(|e| e.to_string())?;
             } else {
                 db.upsert_issues(&parsed).map_err(|e| e.to_string())?;
             }

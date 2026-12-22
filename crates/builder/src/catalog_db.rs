@@ -1,4 +1,7 @@
-use crate::classify::{classify_series, SeriesClassificationInput, MAX_SERIES_TAGS};
+use crate::classify::{
+    classify_series, classify_series_detailed, PackScoreBreakdown, SeriesClassificationInput,
+    MAX_SERIES_TAGS,
+};
 use crate::packs_config::PacksConfig;
 use crate::parser::parse_ia_item;
 use archive_core::paths::AppPaths;
@@ -60,6 +63,38 @@ pub struct ReclassifySummary {
     pub total_series: usize,
     pub total_issues: usize,
     pub packs: BTreeMap<String, PackCategoryStats>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackCountPair {
+    pub series_count: usize,
+    pub issue_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClassifyAuditEntry {
+    pub series_id: String,
+    pub series_name: String,
+    pub issue_count: usize,
+    pub old_pack: String,
+    pub new_pack: String,
+    pub moved: bool,
+    pub margin: f64,
+    pub categories: Vec<String>,
+    pub scores: Vec<PackScoreBreakdown>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClassifyAuditReport {
+    pub total_moved: usize,
+    pub transitions: BTreeMap<String, usize>,
+    pub proposed_packs: BTreeMap<String, PackCountPair>,
+    pub total_matching: usize,
+    pub shown: usize,
+    pub entries: Vec<ClassifyAuditEntry>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -412,6 +447,65 @@ impl CatalogDb {
         Ok(touched)
     }
 
+    /// Non-destructively populates `collections_json`, `tags`, and `description` on
+    /// existing issue rows (respecting `user_override = 0` and leaving dates, volumes,
+    /// issue numbers, and `unpacked_packs` untouched).
+    pub fn apply_issue_metadata_batch(&mut self, items: &[ParsedIssue]) -> rusqlite::Result<usize> {
+        if items.is_empty() {
+            return Ok(0);
+        }
+        let tx = self.conn.transaction()?;
+        let mut touched = 0usize;
+        {
+            let mut stmt = tx.prepare(
+                "UPDATE issues SET
+                   collections_json = CASE
+                     WHEN (collections_json IS NULL OR collections_json = '' OR collections_json = '[]') AND ? IS NOT NULL
+                     THEN ? ELSE collections_json END,
+                   tags = CASE
+                     WHEN (tags IS NULL OR tags = '') AND ? IS NOT NULL
+                     THEN ? ELSE tags END,
+                   description = CASE
+                     WHEN (description IS NULL OR description = '') AND ? IS NOT NULL
+                     THEN ? ELSE description END
+                 WHERE identifier = ? AND user_override = 0",
+            )?;
+            for item in items {
+                let cols_json = if !item.collections.is_empty() {
+                    serde_json::to_string(&item.collections).ok()
+                } else {
+                    item.ia_collection
+                        .as_ref()
+                        .and_then(|c| serde_json::to_string(&vec![c]).ok())
+                };
+                let tags_str = if item.tags.is_empty() {
+                    None
+                } else {
+                    Some(item.tags.join(", "))
+                };
+                let desc = item
+                    .description
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| s.to_string());
+                if cols_json.is_none() && tags_str.is_none() && desc.is_none() {
+                    continue;
+                }
+                touched += stmt.execute(params![
+                    cols_json,
+                    cols_json,
+                    tags_str,
+                    tags_str,
+                    desc,
+                    desc,
+                    item.identifier
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(touched)
+    }
+
     pub fn upsert_issues(&mut self, parsed_items: &[ParsedIssue]) -> rusqlite::Result<usize> {
         let now = now_ms();
         let alias_map = self.load_alias_map()?;
@@ -597,8 +691,17 @@ impl CatalogDb {
         Ok(())
     }
 
-    pub fn reclassify_all_series(&mut self, packs: &PacksConfig) -> rusqlite::Result<ReclassifySummary> {
-        let series_rows: Vec<(String, String, Option<String>)> = {
+    fn collect_classification_inputs(
+        &self,
+        only_series_id: Option<&str>,
+    ) -> rusqlite::Result<Vec<(String, SeriesClassificationInput)>> {
+        let series_rows: Vec<(String, String, Option<String>)> = if let Some(sid) = only_series_id {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id, name, ia_collection FROM series WHERE id = ?")?;
+            let rows = stmt.query_map([sid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        } else {
             let mut stmt = self
                 .conn
                 .prepare("SELECT id, name, ia_collection FROM series WHERE issue_count > 0")?;
@@ -626,11 +729,21 @@ impl CatalogDb {
             );
         }
 
+        // Order by is_special ASC, downloads DESC so representative main issues are
+        // sampled ahead of occasional annuals, supplements, or flyers.
+        let issue_sql = if only_series_id.is_some() {
+            "SELECT series_id, title, collections_json, tags, description
+             FROM issues WHERE series_id = ?
+             ORDER BY is_special ASC, downloads DESC, identifier ASC"
+        } else {
+            "SELECT series_id, title, collections_json, tags, description
+             FROM issues
+             ORDER BY is_special ASC, downloads DESC, identifier ASC"
+        };
+
         {
-            let mut stmt = self
-                .conn
-                .prepare("SELECT series_id, title, collections_json, tags, description FROM issues")?;
-            let rows = stmt.query_map([], |r| {
+            let mut stmt = self.conn.prepare(issue_sql)?;
+            let map_row = |r: &rusqlite::Row<'_>| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
@@ -638,9 +751,15 @@ impl CatalogDb {
                     r.get::<_, Option<String>>(3)?,
                     r.get::<_, Option<String>>(4)?,
                 ))
-            })?;
-            for row in rows {
-                let (series_id, title, cols_json, tags_opt, desc_opt) = row?;
+            };
+            let rows: Vec<_> = if let Some(sid) = only_series_id {
+                stmt.query_map([sid], map_row)?
+                    .collect::<Result<Vec<_>, _>>()?
+            } else {
+                stmt.query_map([], map_row)?
+                    .collect::<Result<Vec<_>, _>>()?
+            };
+            for (series_id, title, cols_json, tags_opt, desc_opt) in rows {
                 let Some(entry) = inputs.get_mut(&series_id) else {
                     continue;
                 };
@@ -661,10 +780,10 @@ impl CatalogDb {
                         }
                     }
                 }
-                if entry.sample_titles.len() < 8 {
+                if entry.sample_titles.len() < 20 {
                     entry.sample_titles.push(title);
                 }
-                if entry.sample_descriptions.len() < 5 {
+                if entry.sample_descriptions.len() < 8 {
                     if let Some(desc) = desc_opt {
                         if !desc.is_empty() {
                             entry.sample_descriptions.push(desc);
@@ -673,6 +792,12 @@ impl CatalogDb {
                 }
             }
         }
+
+        Ok(inputs.into_iter().collect())
+    }
+
+    pub fn reclassify_all_series(&mut self, packs: &PacksConfig) -> rusqlite::Result<ReclassifySummary> {
+        let inputs = self.collect_classification_inputs(None)?;
 
         let mut summary = ReclassifySummary {
             total_series: 0,
@@ -738,6 +863,114 @@ impl CatalogDb {
         }
 
         Ok(summary)
+    }
+
+    pub fn audit_classifications(
+        &self,
+        packs: &PacksConfig,
+        series_filter: Option<&str>,
+        pack_filter: Option<&str>,
+        borderline_only: bool,
+        margin_limit: f64,
+        limit: usize,
+    ) -> rusqlite::Result<ClassifyAuditReport> {
+        let current_packs: HashMap<String, String> = {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id, COALESCE(content_type, 'magazines') FROM series WHERE issue_count > 0")?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            rows.collect::<Result<HashMap<_, _>, _>>()?
+        };
+
+        let inputs = self.collect_classification_inputs(series_filter)?;
+        let mut moved_counts: BTreeMap<String, usize> = BTreeMap::new();
+        let mut pack_counts: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+        let mut items: Vec<ClassifyAuditEntry> = Vec::new();
+        let mut total_moved = 0usize;
+
+        for (series_id, input) in inputs {
+            let (new_pack, categories, breakdowns) = classify_series_detailed(&input, packs);
+            let old_pack = current_packs
+                .get(&series_id)
+                .cloned()
+                .unwrap_or_else(|| "magazines".to_string());
+
+            let entry_stat = pack_counts.entry(new_pack.clone()).or_insert((0, 0));
+            entry_stat.0 += 1;
+            entry_stat.1 += input.issue_count;
+
+            let moved = old_pack != new_pack;
+            if moved {
+                total_moved += 1;
+                let key = format!("{old_pack} -> {new_pack}");
+                *moved_counts.entry(key).or_insert(0) += 1;
+            }
+
+            if let Some(pf) = pack_filter {
+                if new_pack != pf && old_pack != pf {
+                    continue;
+                }
+            }
+
+            let winner_score = breakdowns
+                .iter()
+                .find(|b| b.pack_id == new_pack)
+                .map(|b| b.total)
+                .unwrap_or(0.0);
+            let runner_up = breakdowns
+                .iter()
+                .find(|b| b.pack_id != new_pack && b.total > 0.0);
+            let margin = runner_up
+                .map(|r| winner_score - r.total)
+                .unwrap_or(winner_score);
+
+            if borderline_only && (runner_up.is_none() || margin > margin_limit) {
+                continue;
+            }
+
+            let kept_breakdowns: Vec<PackScoreBreakdown> = breakdowns
+                .into_iter()
+                .filter(|b| b.total != 0.0 || b.pack_id == new_pack || series_filter.is_some())
+                .collect();
+
+            items.push(ClassifyAuditEntry {
+                series_id,
+                series_name: input.series_name,
+                issue_count: input.issue_count,
+                old_pack,
+                new_pack,
+                moved,
+                margin: (margin * 100.0).round() / 100.0,
+                categories,
+                scores: kept_breakdowns,
+            });
+        }
+
+        if borderline_only {
+            items.sort_by(|a, b| {
+                a.margin
+                    .partial_cmp(&b.margin)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| b.issue_count.cmp(&a.issue_count))
+            });
+        } else {
+            items.sort_by(|a, b| b.issue_count.cmp(&a.issue_count).then_with(|| a.series_id.cmp(&b.series_id)));
+        }
+
+        let total_matching = items.len();
+        items.truncate(limit);
+
+        Ok(ClassifyAuditReport {
+            total_moved,
+            transitions: moved_counts,
+            proposed_packs: pack_counts
+                .into_iter()
+                .map(|(k, (sc, ic))| (k, PackCountPair { series_count: sc, issue_count: ic }))
+                .collect(),
+            total_matching,
+            shown: items.len(),
+            entries: items,
+        })
     }
 
     pub fn propose_straggler_merges(&self, min_score: i32) -> rusqlite::Result<Vec<ProposedMerge>> {

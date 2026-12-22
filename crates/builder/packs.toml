@@ -60,7 +60,8 @@ export = true
 priority = 50
 collections = ["pulpmagazinearchive", "pulps"]
 tags = ["pulp fiction", "pulp", "weird fiction", "weird tales", "space opera", "detective fiction", "hardboiled", "mystery fiction", "short stories", "astounding", "amazing stories", "galaxy science fiction"]
-title_keywords = ["pulp", "weird tales", "amazing stories", "astounding", "galaxy science", "fantastic", "if worlds", "thrilling wonder", "black mask", "detective fiction", "argosy", "doc savage", "the shadow", "spicy", "startling stories", "unknown worlds"]
+title_keywords = ["pulp", "weird tales", "amazing stories", "astounding", "galaxy science", "if worlds", "thrilling wonder", "black mask", "detective fiction", "argosy", "doc savage", "the shadow", "startling stories", "unknown worlds"]
+weak_title_keywords = ["fantastic", "spicy"]
 categories = [
   "Science Fiction",
   "Fantasy & Weird",
@@ -92,7 +93,8 @@ export = true
 priority = 60
 collections = ["comics", "comics_inbox"]
 tags = ["comics", "comic books", "graphic novel", "graphic novels", "manga", "superheroes", "superhero", "cartoon", "cartoons", "webcomic", "comic strip", "golden age", "silver age", "underground comix"]
-title_keywords = ["comic", "comics", "manga", "comix", "annual", "batman", "superman", "spider-man", "x-men", "avengers", "action comics", "detective comics", "mad magazine", "heavy metal"]
+title_keywords = ["comic", "comics", "manga", "comix", "batman", "superman", "spider-man", "x-men", "avengers", "action comics", "detective comics", "mad magazine", "heavy metal"]
+weak_title_keywords = ["annual"]
 categories = [
   "Superheroes",
   "Sci-Fi & Fantasy",
@@ -122,7 +124,8 @@ export = true
 priority = 55
 collections = ["zines", "fanzines", "underground_press"]
 tags = ["zines", "zine", "fanzine", "fanzines", "punk", "diy", "perzine", "underground press", "small press", "anarchism", "counterculture", "self-published", "apa"]
-title_keywords = ["zine", "fanzine", "perzine", "punk", "underground", "diy", "chapbook", "mini-zine", "minizine", "distro"]
+title_keywords = ["zine", "fanzine", "perzine", "chapbook", "mini-zine", "minizine"]
+weak_title_keywords = ["punk", "underground", "diy", "distro"]
 categories = [
   "Music & Punk",
   "Sci-Fi & Fandom",
@@ -152,7 +155,8 @@ export = true
 priority = 45
 collections = ["newsletters_inbox", "newsletters", "bulletins"]
 tags = ["newsletters", "newsletter", "bulletin", "bulletins", "user group", "users group", "club", "association", "memorandum", "circular"]
-title_keywords = ["newsletter", "bulletin", "user group", "users group", "club news", "digest", "dispatch", "circular", "update"]
+title_keywords = ["newsletter", "bulletin", "user group", "users group", "club news"]
+weak_title_keywords = ["digest", "dispatch", "circular", "update"]
 categories = [
   "Computing & User Groups",
   "Clubs & Hobbies",
@@ -180,7 +184,8 @@ export = true
 priority = 48
 collections = ["catalogs", "trade_catalogs", "mail_order_catalogs", "seed_catalogs"]
 tags = ["catalogs", "catalog", "catalogue", "catalogues", "trade catalog", "mail order", "price list", "brochure", "flyer", "merchandise", "wholesale"]
-title_keywords = ["catalog", "catalogue", "price list", "brochure", "flyer", "mail order", "supply catalog", "equipment catalog", "seed catalog", "parts list"]
+title_keywords = ["catalog", "catalogue", "price list", "mail order", "supply catalog", "equipment catalog", "seed catalog", "parts list"]
+weak_title_keywords = ["brochure", "flyer"]
 categories = [
   "Electronics & Audio",
   "Computers & Software",

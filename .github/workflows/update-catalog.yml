@@ -15,6 +15,11 @@ on:
         required: false
         type: boolean
         default: false
+      backfill:
+        description: Run archive-builder backfill to enrich missing metadata before reorganizing/exporting
+        required: false
+        type: boolean
+        default: false
       unpack_max_minutes:
         description: Maximum minutes to spend unpacking candidate packs during sync
         required: false
@@ -78,6 +83,10 @@ jobs:
           fi
           df -h / /tmp || true
           free -h || true
+
+      - name: Backfill missing metadata
+        if: ${{ inputs.backfill == true }}
+        run: ./target/release/archive-builder backfill
 
       - name: Reorganize catalog
         if: ${{ inputs.reorganize == true }}

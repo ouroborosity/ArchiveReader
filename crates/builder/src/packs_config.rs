@@ -29,6 +29,12 @@ pub struct PackConfig {
     #[serde(default)]
     pub title_keywords: Vec<String>,
     #[serde(default)]
+    pub weak_title_keywords: Vec<String>,
+    #[serde(default)]
+    pub exclude_keywords: Vec<String>,
+    #[serde(default)]
+    pub exclude_collections: Vec<String>,
+    #[serde(default)]
     pub categories: Vec<String>,
     #[serde(default)]
     pub category_rules: HashMap<String, Vec<String>>,

@@ -149,6 +149,41 @@ async fn main() {
                 std::process::exit(1);
             }
         },
+        "classify-audit" => {
+            let series_filter = args
+                .iter()
+                .find_map(|a| a.strip_prefix("--series="));
+            let audit_pack = args
+                .iter()
+                .find_map(|a| a.strip_prefix("--pack="));
+            let borderline_only = args.iter().any(|a| a == "--borderline");
+            let margin = args
+                .iter()
+                .find_map(|a| a.strip_prefix("--margin="))
+                .and_then(|s| s.parse::<f64>().ok())
+                .unwrap_or(2.0);
+            let limit = args
+                .iter()
+                .find_map(|a| a.strip_prefix("--limit="))
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(25);
+            match db.audit_classifications(
+                &packs_cfg,
+                series_filter,
+                audit_pack,
+                borderline_only,
+                margin,
+                limit,
+            ) {
+                Ok(report) => {
+                    println!("{}", serde_json::to_string_pretty(&report).unwrap());
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                }
+            }
+        }
         "merge-report" => {
             let min_score = args
                 .iter()
@@ -262,7 +297,7 @@ async fn main() {
         }
         _ => {
             eprintln!(
-                "Unknown command \"{command}\". Available: status | sync [--full] [--reset] [--max-minutes=N] [--pack=ID] | backfill [--pack=ID] | reclassify [--db=PATH] | merge-report [--min-score=N] [--limit=N] [--db=PATH] | unpack [--id=ID] [--limit=N] [--concurrency=N] [--max-minutes=N] [--force] | reorganize [--db=PATH] | compact [--db=PATH] | export [--base-url=URL] [--pack=ID] [--db=PATH]"
+                "Unknown command \"{command}\". Available: status | sync [--full] [--reset] [--max-minutes=N] [--pack=ID] | backfill [--pack=ID] | reclassify [--db=PATH] | classify-audit [--series=ID] [--pack=ID] [--borderline] [--margin=F] [--limit=N] [--db=PATH] | merge-report [--min-score=N] [--limit=N] [--db=PATH] | unpack [--id=ID] [--limit=N] [--concurrency=N] [--max-minutes=N] [--force] | reorganize [--db=PATH] | compact [--db=PATH] | export [--base-url=URL] [--pack=ID] [--db=PATH]"
             );
             std::process::exit(1);
         }
