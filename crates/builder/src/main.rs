@@ -4,6 +4,7 @@ mod export;
 mod packs_config;
 mod parser;
 mod scrape;
+mod subpacks_config;
 mod unpack;
 
 use archive_core::packs::validate_pack_id;
@@ -13,6 +14,7 @@ use export::export_catalog_release;
 use packs_config::PacksConfig;
 use scrape::{run_scrape, ScrapeMode};
 use std::path::PathBuf;
+use subpacks_config::SubpacksConfig;
 use unpack::{run_unpack_packs, UnpackOptions};
 
 fn print_status(db: &CatalogDb) {
@@ -245,13 +247,20 @@ async fn main() {
             }
         },
         "export" => {
+            let subpacks_cfg = match SubpacksConfig::load_default() {
+                Ok(cfg) => cfg,
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                }
+            };
             let base_url = args
                 .iter()
                 .find_map(|a| a.strip_prefix("--base-url="))
                 .map(|s| s.to_string());
             if let Err(e) = export_catalog_release(
                 &db,
-                &packs_cfg,
+                &subpacks_cfg,
                 None,
                 base_url.as_deref(),
                 pack_flag.as_deref(),

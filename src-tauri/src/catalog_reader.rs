@@ -24,6 +24,7 @@ pub struct SeriesSearchFilters {
     pub decade: Option<String>,
     pub min_issues: Option<i64>,
     pub category: Option<String>,
+    pub tag: Option<String>,
     pub country: Option<String>,
     pub language: Option<String>,
     pub publisher: Option<String>,
@@ -62,6 +63,7 @@ pub struct CatalogInfo {
 #[derive(Debug, Clone, Serialize)]
 pub struct AvailableFilters {
     pub categories: Vec<String>,
+    pub tags: Vec<String>,
     pub countries: Vec<String>,
     pub languages: Vec<String>,
     pub publishers: Vec<String>,
@@ -280,6 +282,13 @@ fn append_common_series_filters(
         if !category.is_empty() {
             where_clauses.push("LOWER(COALESCE(s.categories, '')) LIKE ?".to_string());
             params.push(Value::from(format!("%{}%", category.to_lowercase())));
+        }
+    }
+    if let Some(ref tag) = filters.tag {
+        let trimmed = tag.trim();
+        if !trimmed.is_empty() {
+            where_clauses.push("LOWER(COALESCE(s.tags, '')) LIKE ?".to_string());
+            params.push(Value::from(format!("%{}%", trimmed.to_lowercase())));
         }
     }
     if let Some(ref country) = filters.country {
@@ -724,6 +733,9 @@ impl CatalogReader {
                 .cmp(&a.total_downloads)
                 .then_with(|| b.issue_count.cmp(&a.issue_count)),
         });
+
+        let mut seen_ids = HashSet::with_capacity(rows.len());
+        rows.retain(|r| seen_ids.insert(r.id.clone()));
         rows.truncate(limit);
 
         rows.into_iter()
@@ -813,8 +825,10 @@ impl CatalogReader {
                 .then_with(|| b.1.downloads.cmp(&a.1.downloads))
         });
 
+        let mut seen_idents = HashSet::with_capacity(scored.len());
         let mut page: Vec<IssueSearchHit> = scored
             .into_iter()
+            .filter(|(_, hit)| seen_idents.insert(hit.identifier.clone()))
             .skip(offset)
             .take(clamped_limit)
             .map(|(_, hit)| hit)
@@ -853,6 +867,7 @@ impl CatalogReader {
         let filters = self.with_packs(|packs| {
             let mut categories: Vec<String> = Vec::new();
             let mut seen_cats: HashSet<String> = HashSet::new();
+            let mut tag_freq: HashMap<String, usize> = HashMap::new();
             let mut country_freq: HashMap<String, usize> = HashMap::new();
             let mut language_freq: HashMap<String, usize> = HashMap::new();
             let mut publisher_freq: HashMap<String, usize> = HashMap::new();
@@ -886,6 +901,7 @@ impl CatalogReader {
                 };
                 count_col("country", &mut country_freq);
                 count_col("publisher", &mut publisher_freq);
+                count_col("tags", &mut tag_freq);
 
                 if let Ok(mut stmt) = handle.conn.prepare(
                     "SELECT language FROM series WHERE language IS NOT NULL AND language != '' AND issue_count > 0",
@@ -905,17 +921,18 @@ impl CatalogReader {
                 }
             }
 
-            let top_30 = |freq: HashMap<String, usize>| -> Vec<String> {
+            let top_n = |freq: HashMap<String, usize>, limit: usize| -> Vec<String> {
                 let mut entries: Vec<(String, usize)> = freq.into_iter().collect();
                 entries.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-                entries.into_iter().take(30).map(|e| e.0).collect()
+                entries.into_iter().take(limit).map(|e| e.0).collect()
             };
 
             AvailableFilters {
                 categories,
-                countries: top_30(country_freq),
-                languages: top_30(language_freq),
-                publishers: top_30(publisher_freq),
+                tags: top_n(tag_freq, 60),
+                countries: top_n(country_freq, 30),
+                languages: top_n(language_freq, 30),
+                publishers: top_n(publisher_freq, 30),
             }
         });
 
@@ -1046,5 +1063,145 @@ fn apply_issue_override(r: &mut IssueRow, ov: &UserIssueOverrideRow) {
     }
     if ov.special_label.is_some() {
         r.special_label = ov.special_label.clone();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn create_test_pack(path: &std::path::Path, pack_id: &str, series_rows: &[(&str, &str, i64)], issue_rows: &[(&str, &str, &str)]) {
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE series (
+               id TEXT PRIMARY KEY,
+               name TEXT NOT NULL,
+               sort_name TEXT NOT NULL,
+               ia_collection TEXT,
+               description TEXT,
+               cover_identifier TEXT,
+               issue_count INTEGER NOT NULL DEFAULT 0,
+               first_year INTEGER,
+               last_year INTEGER,
+               cadence TEXT NOT NULL DEFAULT 'auto',
+               timeline_mode TEXT NOT NULL DEFAULT 'auto',
+               wiki_title TEXT,
+               wiki_summary TEXT,
+               wiki_url TEXT,
+               wiki_thumbnail TEXT,
+               wiki_wikidata_id TEXT,
+               wiki_facts_json TEXT,
+               wiki_status TEXT NOT NULL DEFAULT 'pending',
+               wiki_fetched_at INTEGER,
+               content_type TEXT,
+               categories TEXT,
+               tags TEXT,
+               country TEXT,
+               language TEXT,
+               publisher TEXT,
+               total_downloads INTEGER NOT NULL DEFAULT 0,
+               open_issue_count INTEGER NOT NULL DEFAULT 0,
+               updated_at INTEGER NOT NULL
+             );
+             CREATE VIRTUAL TABLE series_fts USING fts5(
+               name, categories, tags, description, publisher,
+               content='series', content_rowid='rowid', tokenize='unicode61'
+             );
+             CREATE TABLE issues (
+               identifier TEXT PRIMARY KEY,
+               series_id TEXT NOT NULL,
+               title TEXT NOT NULL,
+               raw_date TEXT,
+               pub_year INTEGER,
+               pub_month INTEGER,
+               pub_month_end INTEGER,
+               pub_day INTEGER,
+               volume INTEGER,
+               issue_number INTEGER,
+               issue_number_end INTEGER,
+               is_special INTEGER NOT NULL DEFAULT 0,
+               special_label TEXT,
+               downloads INTEGER NOT NULL DEFAULT 0,
+               access_restricted INTEGER NOT NULL DEFAULT 0,
+               collections_json TEXT NOT NULL DEFAULT '[]',
+               user_override INTEGER NOT NULL DEFAULT 0,
+               tags TEXT,
+               description TEXT,
+               created_at INTEGER NOT NULL
+             );
+             CREATE VIRTUAL TABLE issues_fts USING fts5(
+               title, tags, description,
+               content='issues', content_rowid='rowid', tokenize='unicode61'
+             );
+             CREATE TABLE sync_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+        )
+        .unwrap();
+
+        conn.execute(
+            "INSERT INTO sync_state (key, value) VALUES (?, ?)",
+            [SYNC_KEY_PACK_ID, pack_id],
+        )
+        .unwrap();
+
+        for (id, name, count) in series_rows {
+            conn.execute(
+                "INSERT INTO series (id, name, sort_name, issue_count, total_downloads, open_issue_count, updated_at)
+                 VALUES (?, ?, ?, ?, 100, ?, 0)",
+                rusqlite::params![id, name, name.to_lowercase(), count, count],
+            )
+            .unwrap();
+        }
+        for (ident, series_id, title) in issue_rows {
+            conn.execute(
+                "INSERT INTO issues (identifier, series_id, title, downloads, created_at)
+                 VALUES (?, ?, ?, 50, 0)",
+                rusqlite::params![ident, series_id, title],
+            )
+            .unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO series_fts(series_fts) VALUES('rebuild');
+             INSERT INTO issues_fts(issues_fts) VALUES('rebuild');",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn deduplicates_overlapping_series_and_issues_across_packs() {
+        let base_dir = std::env::temp_dir().join(format!(
+            "ar_dedup_packs_{}_{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let paths = AppPaths::from_data_dir(base_dir.clone());
+        let _ = fs::create_dir_all(&paths.data_dir);
+
+        create_test_pack(
+            &paths.data_dir.join("catalog-computers.db"),
+            "computers",
+            &[("apple-ug", "Apple User Group", 12), ("byte", "BYTE", 200)],
+            &[("apple-ug-1", "apple-ug", "Apple User Group Issue 1")],
+        );
+        create_test_pack(
+            &paths.data_dir.join("catalog-newsletters.db"),
+            "newsletters",
+            &[("apple-ug", "Apple User Group", 12), ("club-news", "Club News", 8)],
+            &[("apple-ug-1", "apple-ug", "Apple User Group Issue 1")],
+        );
+
+        let reader = CatalogReader::new(paths.clone());
+        let user_db = UserDb::open(&paths).unwrap();
+
+        let series = reader.search_series_local(&user_db, "", "name", &SeriesSearchFilters::default());
+        let ids: Vec<&str> = series.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, vec!["apple-ug", "byte", "club-news"]);
+
+        let hits = reader.search_issues_local(&user_db, "apple", &SeriesSearchFilters::default(), 20, 0);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].identifier, "apple-ug-1");
+
+        drop(reader);
+        drop(user_db);
+        let _ = fs::remove_dir_all(&base_dir);
     }
 }

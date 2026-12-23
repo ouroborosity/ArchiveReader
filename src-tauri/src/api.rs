@@ -86,6 +86,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/health", get(health))
         .route("/api/featured", get(featured))
         .route("/api/filters", get(filters))
+        .route("/api/shelves", get(shelves_list).post(shelves_create))
+        .route("/api/shelves/{id}", delete(shelves_delete))
         .route("/api/search", get(search_all))
         .route("/api/series", get(series_list))
         .route(
@@ -182,6 +184,98 @@ async fn filters(
     Json(serde_json::to_value(state.catalog.get_available_filters(pack)).unwrap_or(json!({})))
 }
 
+#[derive(Deserialize)]
+struct SaveShelfBody {
+    id: Option<String>,
+    name: String,
+    #[serde(default)]
+    query: String,
+    #[serde(default = "default_shelf_sort")]
+    sort: String,
+    #[serde(default)]
+    filters: Value,
+}
+
+fn default_shelf_sort() -> String {
+    "popular".to_string()
+}
+
+fn shelf_to_json(row: crate::user_db::SmartShelfRow) -> Value {
+    let filters: Value = serde_json::from_str(&row.filters_json).unwrap_or_else(|_| json!({}));
+    json!({
+        "id": row.id,
+        "name": row.name,
+        "query": row.query,
+        "sort": row.sort,
+        "filters": filters,
+        "createdAt": row.created_at,
+    })
+}
+
+async fn shelves_list(State(state): State<AppState>) -> Json<Value> {
+    let shelves: Vec<Value> = state
+        .user_db
+        .list_smart_shelves()
+        .into_iter()
+        .map(shelf_to_json)
+        .collect();
+    Json(json!({ "shelves": shelves }))
+}
+
+async fn shelves_create(
+    State(state): State<AppState>,
+    Json(body): Json<SaveShelfBody>,
+) -> Response {
+    let name = body.name.trim();
+    if name.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Shelf name is required" })),
+        )
+            .into_response();
+    }
+    let id = body
+        .id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| {
+            let slug: String = name
+                .to_lowercase()
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                .collect::<String>()
+                .split('-')
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join("-");
+            let suffix = chrono::Utc::now().timestamp_millis() % 100_000;
+            if slug.is_empty() {
+                format!("shelf-{suffix}")
+            } else {
+                format!("{slug}-{suffix}")
+            }
+        });
+    let filters_json = if body.filters.is_object() {
+        serde_json::to_string(&body.filters).unwrap_or_else(|_| "{}".to_string())
+    } else {
+        "{}".to_string()
+    };
+    let row = state
+        .user_db
+        .save_smart_shelf(&id, name, body.query.trim(), body.sort.trim(), &filters_json);
+    (StatusCode::OK, Json(json!({ "shelf": shelf_to_json(row) }))).into_response()
+}
+
+async fn shelves_delete(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Json<Value> {
+    let deleted = state.user_db.delete_smart_shelf(&id);
+    Json(json!({ "deleted": deleted }))
+}
+
 fn parse_filters(params: &HashMap<String, String>) -> SeriesSearchFilters {
     let min_raw = params
         .get("minIssues")
@@ -196,6 +290,7 @@ fn parse_filters(params: &HashMap<String, String>) -> SeriesSearchFilters {
             .or_else(|| params.get("topic"))
             .filter(|s| !s.is_empty())
             .cloned(),
+        tag: params.get("tag").filter(|s| !s.is_empty()).cloned(),
         country: params.get("country").filter(|s| !s.is_empty()).cloned(),
         language: params.get("language").filter(|s| !s.is_empty()).cloned(),
         publisher: params.get("publisher").filter(|s| !s.is_empty()).cloned(),

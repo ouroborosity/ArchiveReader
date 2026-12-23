@@ -217,6 +217,7 @@ export function App() {
         {route.name === 'home' && (
           <HomePage
             searchQuery={searchQuery}
+            onSearchQueryChange={setSearchQuery}
             refreshTrigger={refreshTrigger}
             catalogStatus={catalogStatus}
             prefsLoaded={prefsLoaded}

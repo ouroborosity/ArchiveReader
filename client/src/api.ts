@@ -29,6 +29,7 @@ export interface SearchFilters {
   decade?: string;
   minIssues?: number;
   category?: string;
+  tag?: string;
   country?: string;
   language?: string;
   publisher?: string;
@@ -37,9 +38,19 @@ export interface SearchFilters {
 
 export interface AvailableFilters {
   categories: string[];
+  tags: string[];
   countries: string[];
   languages: string[];
   publishers: string[];
+}
+
+export interface SmartShelf {
+  id: string;
+  name: string;
+  query: string;
+  sort: HomeSort;
+  filters: SearchFilters;
+  createdAt: number;
 }
 
 export interface Series {
@@ -398,6 +409,7 @@ function buildFilterParams(base: Record<string, string>, filters?: SearchFilters
   if (filters?.decade) qs.set('decade', filters.decade);
   if (filters?.minIssues && filters.minIssues > 1) qs.set('minIssues', String(filters.minIssues));
   if (filters?.category) qs.set('category', filters.category);
+  if (filters?.tag) qs.set('tag', filters.tag);
   if (filters?.country) qs.set('country', filters.country);
   if (filters?.language) qs.set('language', filters.language);
   if (filters?.publisher) qs.set('publisher', filters.publisher);
@@ -411,6 +423,16 @@ export const api = {
     const qs = pack ? `?pack=${encodeURIComponent(pack)}` : '';
     return apiJson<AvailableFilters>(`/api/filters${qs}`);
   },
+  getSmartShelves: () => apiJson<{ shelves: SmartShelf[] }>('/api/shelves'),
+  saveSmartShelf: (body: { id?: string; name: string; query: string; sort: HomeSort; filters: SearchFilters }) =>
+    apiJson<{ shelf: SmartShelf }>('/api/shelves', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  deleteSmartShelf: (id: string) =>
+    apiJson<{ deleted: boolean }>(`/api/shelves/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
   getSeriesList: (q = '', sort: 'popular' | 'name' | 'issues' | 'year' = 'popular', filters?: SearchFilters) =>
     apiJson<{ series: Series[]; issues: IssueSearchHit[] }>(
       `/api/series?${buildFilterParams({ q, sort }, filters)}`

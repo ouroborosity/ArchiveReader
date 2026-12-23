@@ -106,6 +106,15 @@ impl UserDb {
              CREATE TABLE IF NOT EXISTS app_settings (
                key TEXT PRIMARY KEY,
                value TEXT NOT NULL
+             );
+
+             CREATE TABLE IF NOT EXISTS smart_shelves (
+               id TEXT PRIMARY KEY,
+               name TEXT NOT NULL,
+               query TEXT NOT NULL DEFAULT '',
+               sort TEXT NOT NULL DEFAULT 'popular',
+               filters_json TEXT NOT NULL DEFAULT '{}',
+               created_at INTEGER NOT NULL
              );",
         )?;
 
@@ -548,6 +557,77 @@ impl UserDb {
             ],
         );
     }
+
+    pub fn list_smart_shelves(&self) -> Vec<SmartShelfRow> {
+        let conn = self.conn.lock().unwrap();
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT id, name, query, sort, filters_json, created_at
+             FROM smart_shelves
+             ORDER BY created_at ASC, name ASC",
+        ) else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map([], |r| {
+            Ok(SmartShelfRow {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                query: r.get(2)?,
+                sort: r.get(3)?,
+                filters_json: r.get(4)?,
+                created_at: r.get(5)?,
+            })
+        }) else {
+            return Vec::new();
+        };
+        rows.filter_map(Result::ok).collect()
+    }
+
+    pub fn save_smart_shelf(
+        &self,
+        id: &str,
+        name: &str,
+        query: &str,
+        sort: &str,
+        filters_json: &str,
+    ) -> SmartShelfRow {
+        let created_at = now_ms();
+        let conn = self.conn.lock().unwrap();
+        let _ = conn.execute(
+            "INSERT INTO smart_shelves (id, name, query, sort, filters_json, created_at)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+               name = excluded.name,
+               query = excluded.query,
+               sort = excluded.sort,
+               filters_json = excluded.filters_json",
+            params![id, name, query, sort, filters_json, created_at],
+        );
+        SmartShelfRow {
+            id: id.to_string(),
+            name: name.to_string(),
+            query: query.to_string(),
+            sort: sort.to_string(),
+            filters_json: filters_json.to_string(),
+            created_at,
+        }
+    }
+
+    pub fn delete_smart_shelf(&self, id: &str) -> bool {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM smart_shelves WHERE id = ?", [id])
+            .map(|n| n > 0)
+            .unwrap_or(false)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SmartShelfRow {
+    pub id: String,
+    pub name: String,
+    pub query: String,
+    pub sort: String,
+    pub filters_json: String,
+    pub created_at: i64,
 }
 
 #[cfg(test)]
@@ -616,6 +696,33 @@ mod tests {
         assert_eq!(map.get("issue-500").and_then(|r| r.pub_year), Some(1982));
         assert_eq!(map.get("issue-599").and_then(|r| r.pub_year), Some(1983));
         assert!(!map.contains_key("unrequested-issue"));
+
+        drop(db);
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn smart_shelves_crud_persists_in_user_db() {
+        let (base_dir, db) = open_temp_user_db("ar_userdb_smart_shelves");
+        assert!(db.list_smart_shelves().is_empty());
+
+        let saved = db.save_smart_shelf(
+            "scifi-stories",
+            "Sci-Fi Short Stories",
+            "short stories",
+            "popular",
+            r#"{"pack":"pulps","tag":"science fiction"}"#,
+        );
+        assert_eq!(saved.id, "scifi-stories");
+
+        let list = db.list_smart_shelves();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "Sci-Fi Short Stories");
+        assert_eq!(list[0].query, "short stories");
+
+        assert!(db.delete_smart_shelf("scifi-stories"));
+        assert!(!db.delete_smart_shelf("scifi-stories"));
+        assert!(db.list_smart_shelves().is_empty());
 
         drop(db);
         let _ = std::fs::remove_dir_all(&base_dir);
