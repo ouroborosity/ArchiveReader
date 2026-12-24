@@ -1072,70 +1072,12 @@ mod tests {
 
     fn create_test_pack(path: &std::path::Path, pack_id: &str, series_rows: &[(&str, &str, i64)], issue_rows: &[(&str, &str, &str)]) {
         let conn = Connection::open(path).unwrap();
-        conn.execute_batch(
-            "CREATE TABLE series (
-               id TEXT PRIMARY KEY,
-               name TEXT NOT NULL,
-               sort_name TEXT NOT NULL,
-               ia_collection TEXT,
-               description TEXT,
-               cover_identifier TEXT,
-               issue_count INTEGER NOT NULL DEFAULT 0,
-               first_year INTEGER,
-               last_year INTEGER,
-               cadence TEXT NOT NULL DEFAULT 'auto',
-               timeline_mode TEXT NOT NULL DEFAULT 'auto',
-               wiki_title TEXT,
-               wiki_summary TEXT,
-               wiki_url TEXT,
-               wiki_thumbnail TEXT,
-               wiki_wikidata_id TEXT,
-               wiki_facts_json TEXT,
-               wiki_status TEXT NOT NULL DEFAULT 'pending',
-               wiki_fetched_at INTEGER,
-               content_type TEXT,
-               categories TEXT,
-               tags TEXT,
-               country TEXT,
-               language TEXT,
-               publisher TEXT,
-               total_downloads INTEGER NOT NULL DEFAULT 0,
-               open_issue_count INTEGER NOT NULL DEFAULT 0,
-               updated_at INTEGER NOT NULL
-             );
-             CREATE VIRTUAL TABLE series_fts USING fts5(
-               name, categories, tags, description, publisher,
-               content='series', content_rowid='rowid', tokenize='unicode61'
-             );
-             CREATE TABLE issues (
-               identifier TEXT PRIMARY KEY,
-               series_id TEXT NOT NULL,
-               title TEXT NOT NULL,
-               raw_date TEXT,
-               pub_year INTEGER,
-               pub_month INTEGER,
-               pub_month_end INTEGER,
-               pub_day INTEGER,
-               volume INTEGER,
-               issue_number INTEGER,
-               issue_number_end INTEGER,
-               is_special INTEGER NOT NULL DEFAULT 0,
-               special_label TEXT,
-               downloads INTEGER NOT NULL DEFAULT 0,
-               access_restricted INTEGER NOT NULL DEFAULT 0,
-               collections_json TEXT NOT NULL DEFAULT '[]',
-               user_override INTEGER NOT NULL DEFAULT 0,
-               tags TEXT,
-               description TEXT,
-               created_at INTEGER NOT NULL
-             );
-             CREATE VIRTUAL TABLE issues_fts USING fts5(
-               title, tags, description,
-               content='issues', content_rowid='rowid', tokenize='unicode61'
-             );
-             CREATE TABLE sync_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
-        )
-        .unwrap();
+        conn.execute_batch(archive_core::schema::CATALOG_PACK_TABLES_SQL)
+            .unwrap();
+        conn.execute_batch(archive_core::schema::CATALOG_PACK_FTS_SQL)
+            .unwrap();
+        conn.execute_batch(archive_core::schema::CATALOG_PACK_INDEXES_SQL)
+            .unwrap();
 
         conn.execute(
             "INSERT INTO sync_state (key, value) VALUES (?, ?)",

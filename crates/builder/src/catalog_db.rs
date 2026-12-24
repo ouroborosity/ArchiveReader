@@ -199,69 +199,11 @@ impl CatalogDb {
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
              PRAGMA busy_timeout = 10000;
-             PRAGMA foreign_keys = ON;
-
-             CREATE TABLE IF NOT EXISTS series (
-               id TEXT PRIMARY KEY,
-               name TEXT NOT NULL,
-               sort_name TEXT NOT NULL,
-               ia_collection TEXT,
-               description TEXT,
-               cover_identifier TEXT,
-               issue_count INTEGER NOT NULL DEFAULT 0,
-               first_year INTEGER,
-               last_year INTEGER,
-               cadence TEXT NOT NULL DEFAULT 'auto',
-               timeline_mode TEXT NOT NULL DEFAULT 'auto',
-               wiki_title TEXT,
-               wiki_summary TEXT,
-               wiki_url TEXT,
-               wiki_thumbnail TEXT,
-               wiki_wikidata_id TEXT,
-               wiki_facts_json TEXT,
-               wiki_status TEXT NOT NULL DEFAULT 'pending',
-               wiki_fetched_at INTEGER,
-               content_type TEXT,
-               categories TEXT,
-               tags TEXT,
-               country TEXT,
-               language TEXT,
-               publisher TEXT,
-               total_downloads INTEGER NOT NULL DEFAULT 0,
-               open_issue_count INTEGER NOT NULL DEFAULT 0,
-               updated_at INTEGER NOT NULL
-             );
-
-             CREATE TABLE IF NOT EXISTS issues (
-               identifier TEXT PRIMARY KEY,
-               series_id TEXT NOT NULL,
-               title TEXT NOT NULL,
-               raw_date TEXT,
-               pub_year INTEGER,
-               pub_month INTEGER,
-               pub_month_end INTEGER,
-               pub_day INTEGER,
-               volume INTEGER,
-               issue_number INTEGER,
-               issue_number_end INTEGER,
-               is_special INTEGER NOT NULL DEFAULT 0,
-               special_label TEXT,
-               downloads INTEGER NOT NULL DEFAULT 0,
-               access_restricted INTEGER NOT NULL DEFAULT 0,
-               collections_json TEXT NOT NULL DEFAULT '[]',
-               user_override INTEGER NOT NULL DEFAULT 0,
-               tags TEXT,
-               description TEXT,
-               created_at INTEGER NOT NULL,
-               FOREIGN KEY (series_id) REFERENCES series(id) ON DELETE CASCADE
-             );
-
-             CREATE INDEX IF NOT EXISTS idx_issues_date ON issues(series_id, pub_year, pub_month);
-
-             CREATE TABLE IF NOT EXISTS sync_state (
-               key TEXT PRIMARY KEY,
-               value TEXT NOT NULL
-             );
+             PRAGMA foreign_keys = ON;",
+        )?;
+        conn.execute_batch(archive_core::schema::CATALOG_PACK_TABLES_SQL)?;
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_issues_date ON issues(series_id, pub_year, pub_month);
 
              CREATE TABLE IF NOT EXISTS series_aliases (
                alias_slug TEXT PRIMARY KEY,

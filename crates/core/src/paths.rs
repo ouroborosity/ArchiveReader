@@ -9,7 +9,7 @@ pub struct AppPaths {
     pub cache_pages_dir: PathBuf,
     pub cache_manifests_dir: PathBuf,
     pub webview_dir: PathBuf,
-    pub catalog_db_path: PathBuf,
+    pub logs_dir: PathBuf,
     pub user_db_path: PathBuf,
     pub legacy_db_path: PathBuf,
 }
@@ -31,7 +31,7 @@ impl AppPaths {
             cache_pages_dir: data_dir.join("cache").join("pages"),
             cache_manifests_dir: data_dir.join("cache").join("manifests"),
             webview_dir: data_dir.join("webview"),
-            catalog_db_path: data_dir.join("catalog.db"),
+            logs_dir: data_dir.join("logs"),
             user_db_path: data_dir.join("user.db"),
             legacy_db_path: data_dir.join("archive.db"),
             data_dir,
@@ -55,6 +55,7 @@ impl AppPaths {
             &self.cache_pages_dir,
             &self.cache_manifests_dir,
             &self.webview_dir,
+            &self.logs_dir,
         ] {
             fs::create_dir_all(dir)?;
         }
@@ -112,6 +113,7 @@ mod tests {
             base.join("catalog-game-manuals.db")
         );
         assert_eq!(paths.staging_db_path(), base.join("catalog-staging.db"));
+        assert_eq!(paths.logs_dir, base.join("logs"));
 
         assert!(paths.pack_db_path("staging").is_err());
         assert!(paths.pack_db_path("../escape").is_err());

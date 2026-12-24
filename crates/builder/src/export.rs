@@ -169,93 +169,16 @@ fn build_single_pack_db(
 
     let mut pack_conn = Connection::open(tmp_db_path).map_err(|e| e.to_string())?;
     pack_conn
-        .execute_batch(
-            "PRAGMA journal_mode = DELETE;
-             PRAGMA synchronous = NORMAL;
-             PRAGMA foreign_keys = ON;
-
-             CREATE TABLE series (
-               id TEXT PRIMARY KEY,
-               name TEXT NOT NULL,
-               sort_name TEXT NOT NULL,
-               ia_collection TEXT,
-               description TEXT,
-               cover_identifier TEXT,
-               issue_count INTEGER NOT NULL DEFAULT 0,
-               first_year INTEGER,
-               last_year INTEGER,
-               cadence TEXT NOT NULL DEFAULT 'auto',
-               timeline_mode TEXT NOT NULL DEFAULT 'auto',
-               wiki_title TEXT,
-               wiki_summary TEXT,
-               wiki_url TEXT,
-               wiki_thumbnail TEXT,
-               wiki_wikidata_id TEXT,
-               wiki_facts_json TEXT,
-               wiki_status TEXT NOT NULL DEFAULT 'pending',
-               wiki_fetched_at INTEGER,
-               content_type TEXT,
-               categories TEXT,
-               tags TEXT,
-               country TEXT,
-               language TEXT,
-               publisher TEXT,
-               total_downloads INTEGER NOT NULL DEFAULT 0,
-               open_issue_count INTEGER NOT NULL DEFAULT 0,
-               updated_at INTEGER NOT NULL
-             );
-
-             CREATE VIRTUAL TABLE series_fts USING fts5(
-               name,
-               categories,
-               tags,
-               description,
-               publisher,
-               content='series',
-               content_rowid='rowid',
-               tokenize='unicode61'
-             );
-
-             CREATE TABLE issues (
-               identifier TEXT PRIMARY KEY,
-               series_id TEXT NOT NULL,
-               title TEXT NOT NULL,
-               raw_date TEXT,
-               pub_year INTEGER,
-               pub_month INTEGER,
-               pub_month_end INTEGER,
-               pub_day INTEGER,
-               volume INTEGER,
-               issue_number INTEGER,
-               issue_number_end INTEGER,
-               is_special INTEGER NOT NULL DEFAULT 0,
-               special_label TEXT,
-               downloads INTEGER NOT NULL DEFAULT 0,
-               access_restricted INTEGER NOT NULL DEFAULT 0,
-               collections_json TEXT NOT NULL DEFAULT '[]',
-               user_override INTEGER NOT NULL DEFAULT 0,
-               tags TEXT,
-               description TEXT,
-               created_at INTEGER NOT NULL,
-               FOREIGN KEY (series_id) REFERENCES series(id) ON DELETE CASCADE
-             );
-
-             CREATE INDEX idx_issues_date ON issues(series_id, pub_year, pub_month);
-
-             CREATE VIRTUAL TABLE issues_fts USING fts5(
-               title,
-               tags,
-               description,
-               content='issues',
-               content_rowid='rowid',
-               tokenize='unicode61'
-             );
-
-             CREATE TABLE sync_state (
-               key TEXT PRIMARY KEY,
-               value TEXT NOT NULL
-             );",
-        )
+        .execute_batch("PRAGMA journal_mode = DELETE; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;")
+        .map_err(|e| e.to_string())?;
+    pack_conn
+        .execute_batch(archive_core::schema::CATALOG_PACK_TABLES_SQL)
+        .map_err(|e| e.to_string())?;
+    pack_conn
+        .execute_batch(archive_core::schema::CATALOG_PACK_FTS_SQL)
+        .map_err(|e| e.to_string())?;
+    pack_conn
+        .execute_batch(archive_core::schema::CATALOG_PACK_INDEXES_SQL)
         .map_err(|e| e.to_string())?;
 
     let mut series_count: i64 = 0;
@@ -431,6 +354,10 @@ fn build_single_pack_db(
         for (k, v) in [
             ("catalog_version", version),
             ("catalog_built_at", &built_at.to_string()),
+            (
+                archive_core::schema::SYNC_KEY_SCHEMA_VERSION,
+                &archive_core::CATALOG_SCHEMA_VERSION.to_string(),
+            ),
             (SYNC_KEY_PACK_ID, pack.id.as_str()),
             (SYNC_KEY_PACK_LABEL, pack.label.as_str()),
             (SYNC_KEY_PACK_DESCRIPTION, pack.description.as_str()),
@@ -622,7 +549,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(manifest.schema_version, 2);
+        assert_eq!(manifest.schema_version, archive_core::CATALOG_SCHEMA_VERSION);
         assert_eq!(manifest.packs.len(), subpacks_cfg.subpacks.len());
         assert!(manifest.packs.iter().all(|p| p.id != "newspapers"));
 
