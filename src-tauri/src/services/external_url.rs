@@ -8,7 +8,9 @@ pub fn validate_external_url(raw: &str) -> Result<String, String> {
     let parsed = Url::parse(trimmed).map_err(|e| format!("Invalid URL: {e}"))?;
     match parsed.scheme() {
         "http" | "https" => Ok(parsed.to_string()),
-        scheme => Err(format!("Unsupported URL scheme '{scheme}'. Only http and https are allowed.")),
+        scheme => Err(format!(
+            "Unsupported URL scheme '{scheme}'. Only http and https are allowed."
+        )),
     }
 }
 
@@ -30,13 +32,16 @@ fn open_url_platform(url: &str) -> Result<(), String> {
     use jni::JavaVM;
 
     let ctx = ndk_context::android_context();
+    if ctx.vm().is_null() || ctx.context().is_null() {
+        return Err("Android context is unavailable.".to_string());
+    }
     let vm = unsafe { JavaVM::from_raw(ctx.vm().cast()) }
         .map_err(|e| format!("Failed to access Android JavaVM: {e}"))?;
     let mut env = vm
         .attach_current_thread()
         .map_err(|e| format!("Failed to attach thread to JVM: {e}"))?;
 
-    let result = (|| -> jni::errors::Result<()> {
+    let result = env.with_local_frame(16, |env| -> jni::errors::Result<JObject> {
         let context = unsafe { JObject::from_raw(ctx.context().cast()) };
 
         let uri_class = env.find_class("android/net/Uri")?;
@@ -73,27 +78,54 @@ fn open_url_platform(url: &str) -> Result<(), String> {
             &[(&intent).into()],
         )?;
 
-        Ok(())
-    })();
+        Ok(JObject::null())
+    });
 
     if result.is_err() {
         let _ = env.exception_clear();
     }
 
-    result.map_err(|e| format!("Failed to launch Android browser intent: {e}"))
+    result
+        .map(|_| ())
+        .map_err(|e| format!("Failed to launch Android browser intent: {e}"))
 }
 
 #[cfg(target_os = "windows")]
 fn open_url_platform(url: &str) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-    use std::process::Command;
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr;
 
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    Command::new("rundll32.exe")
-        .args(["url.dll,FileProtocolHandler", url])
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .map_err(|e| format!("Failed to open URL in system browser: {e}"))?;
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut core::ffi::c_void,
+            lp_operation: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            n_show_cmd: i32,
+        ) -> isize;
+    }
+
+    const SW_SHOWNORMAL: i32 = 1;
+    let op: Vec<u16> = OsStr::new("open").encode_wide().chain(Some(0)).collect();
+    let target: Vec<u16> = OsStr::new(url).encode_wide().chain(Some(0)).collect();
+    let code = unsafe {
+        ShellExecuteW(
+            ptr::null_mut(),
+            op.as_ptr(),
+            target.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if code <= 32 {
+        return Err(format!(
+            "Failed to open URL in system browser (ShellExecuteW code {code})"
+        ));
+    }
     Ok(())
 }
 
@@ -139,10 +171,18 @@ mod tests {
 
     #[test]
     fn detects_loopback_hosts() {
-        assert!(is_loopback_url(&Url::parse("http://127.0.0.1:3001/").unwrap()));
-        assert!(is_loopback_url(&Url::parse("http://localhost:5173/series/foo").unwrap()));
+        assert!(is_loopback_url(
+            &Url::parse("http://127.0.0.1:3001/").unwrap()
+        ));
+        assert!(is_loopback_url(
+            &Url::parse("http://localhost:5173/series/foo").unwrap()
+        ));
         assert!(is_loopback_url(&Url::parse("http://[::1]:3001/").unwrap()));
-        assert!(!is_loopback_url(&Url::parse("https://github.com/ouroborosity/ArchiveReader").unwrap()));
-        assert!(!is_loopback_url(&Url::parse("https://archive.org/").unwrap()));
+        assert!(!is_loopback_url(
+            &Url::parse("https://github.com/ouroborosity/ArchiveReader").unwrap()
+        ));
+        assert!(!is_loopback_url(
+            &Url::parse("https://archive.org/").unwrap()
+        ));
     }
 }

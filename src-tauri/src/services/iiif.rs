@@ -1,20 +1,24 @@
 use crate::services::cache::{touch_cache_file, CacheKind, CacheManager};
 use crate::user_db::UserDb;
 use archive_core::paths::AppPaths;
-use archive_core::rate_limit::{fetch_with_retry, fetch_with_retry_limited, AsyncSemaphore, RetryOptions};
+use archive_core::rate_limit::{
+    fetch_with_retry, fetch_with_retry_limited, AsyncSemaphore, RetryOptions,
+};
+use bytes::Bytes;
 use regex::Regex;
-use reqwest::{redirect::Policy, Client};
+use reqwest::Client;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
-use std::time::Duration;
 use tokio::sync::watch;
 
-const USER_AGENT: &str = concat!("ArchiveReader/", env!("CARGO_PKG_VERSION"), " (https://github.com/ouroborosity/ArchiveReader; magazine rack reader)");
+const USER_AGENT: &str = archive_core::USER_AGENT;
 const MANIFEST_CACHE_MAX: usize = 24;
+const MAX_FALLBACK_FILECOUNT: usize = 10_000;
 static TMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn write_file_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
@@ -36,12 +40,15 @@ fn write_file_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
+type InFlightRx<T> = watch::Receiver<Option<Result<T, String>>>;
+type InFlightGuardMap<T> = Mutex<HashMap<String, InFlightRx<T>>>;
+
 struct InFlightMap<T> {
-    map: Mutex<HashMap<String, watch::Receiver<Option<Result<T, String>>>>>,
+    map: InFlightGuardMap<T>,
 }
 
 struct RemoveOnDrop<'a, T> {
-    map: &'a Mutex<HashMap<String, watch::Receiver<Option<Result<T, String>>>>>,
+    map: &'a InFlightGuardMap<T>,
     key: String,
     active: bool,
 }
@@ -76,7 +83,7 @@ impl<T: Clone + Send + Sync + 'static> InFlightMap<T> {
         let mut f_opt = Some(f);
         loop {
             let claim = {
-                let mut guard = self.map.lock().unwrap();
+                let mut guard = self.map.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(rx) = guard.get(&key) {
                     Claim::Waiter(rx.clone())
                 } else {
@@ -121,8 +128,9 @@ static PAGE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?is)<page\b([^>]*)>([\s\S]*?)</page>").unwrap());
 static LEAF_NUM_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?i)\bleafNum=["'](\d+)["']"#).unwrap());
-static EXCLUDED_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)<addToAccessFormats>\s*false\s*</addToAccessFormats>").unwrap());
+static EXCLUDED_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)<addToAccessFormats>\s*false\s*</addToAccessFormats>").unwrap()
+});
 static CROP_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?is)<cropBox>[\s\S]*?<w>(\d+)</w>[\s\S]*?<h>(\d+)</h>").unwrap()
 });
@@ -168,8 +176,87 @@ pub fn encode_iiif_identifier(identifier: &str) -> String {
     urlencoding::encode(identifier).into_owned()
 }
 
-fn safe_id(identifier: &str) -> String {
-    SAFE_ID_RE.replace_all(identifier, "_").into_owned()
+fn is_windows_reserved_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    matches!(
+        stem.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+pub fn safe_id(identifier: &str) -> String {
+    let sanitized = SAFE_ID_RE.replace_all(identifier, "_");
+    let needs_hash =
+        sanitized != identifier || sanitized.len() > 100 || is_windows_reserved_name(&sanitized);
+    if !needs_hash {
+        return sanitized.into_owned();
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(identifier.as_bytes());
+    let digest = hex::encode(hasher.finalize());
+    let short_hash = &digest[..16];
+    let prefix: String = sanitized.chars().take(80).collect();
+    if is_windows_reserved_name(&prefix) || prefix.is_empty() {
+        format!("id_{short_hash}")
+    } else {
+        format!("{prefix}_{short_hash}")
+    }
+}
+
+fn sniff_image_content_type(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+        Some("image/jpeg")
+    } else if bytes.len() >= 8 && &bytes[..8] == b"\x89PNG\r\n\x1a\n" {
+        Some("image/png")
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else if bytes.len() >= 6 && (&bytes[..6] == b"GIF87a" || &bytes[..6] == b"GIF89a") {
+        Some("image/gif")
+    } else {
+        None
+    }
+}
+
+fn validate_image_payload(content_type: &str, bytes: &[u8]) -> Option<String> {
+    if bytes.is_empty() {
+        return None;
+    }
+    if let Some(sniffed) = sniff_image_content_type(bytes) {
+        return Some(sniffed.to_string());
+    }
+    let ct_lower = content_type.to_ascii_lowercase();
+    if ct_lower.starts_with("image/") {
+        return Some(
+            content_type
+                .split(';')
+                .next()
+                .unwrap_or("image/jpeg")
+                .trim()
+                .to_string(),
+        );
+    }
+    None
 }
 
 fn parse_composite_identifier(identifier: &str) -> Option<(String, String, String)> {
@@ -325,23 +412,16 @@ pub struct IiifService {
     client: Client,
     cover_semaphore: AsyncSemaphore,
     page_semaphore: AsyncSemaphore,
-    manifest_cache: RwLock<HashMap<String, (u64, Arc<ReaderManifest>)>>,
+    manifest_cache: RwLock<HashMap<String, (AtomicU64, Arc<ReaderManifest>)>>,
     manifest_clock: AtomicU64,
     in_flight_manifests: InFlightMap<Arc<ReaderManifest>>,
-    in_flight_pages: InFlightMap<(Arc<Vec<u8>>, String)>,
-    in_flight_covers: InFlightMap<(Arc<Vec<u8>>, String, bool)>,
+    in_flight_pages: InFlightMap<(Bytes, String)>,
+    in_flight_covers: InFlightMap<(Bytes, String, bool)>,
+    in_flight_root_covers: InFlightMap<(Bytes, String)>,
 }
 
 impl IiifService {
-    pub fn new() -> Self {
-        let client = Client::builder()
-            .redirect(Policy::limited(10))
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(20))
-            .pool_max_idle_per_host(8)
-            .tcp_keepalive(Duration::from_secs(30))
-            .build()
-            .unwrap_or_else(|_| Client::new());
+    pub fn new(client: Client) -> Self {
         Self {
             client,
             cover_semaphore: AsyncSemaphore::new(5),
@@ -351,35 +431,61 @@ impl IiifService {
             in_flight_manifests: InFlightMap::new(),
             in_flight_pages: InFlightMap::new(),
             in_flight_covers: InFlightMap::new(),
+            in_flight_root_covers: InFlightMap::new(),
         }
     }
 
     pub fn clear_manifest_cache(&self) {
-        self.manifest_cache.write().unwrap().clear();
+        self.manifest_cache
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
     }
 
     fn get_cached_manifest(&self, key: &str) -> Option<Arc<ReaderManifest>> {
-        let mut guard = self.manifest_cache.write().unwrap();
-        let tick = self.manifest_clock.fetch_add(1, Ordering::Relaxed);
-        guard.get_mut(key).map(|(last_used, manifest)| {
-            *last_used = tick;
+        let guard = self
+            .manifest_cache
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.get(key).map(|(last_used, manifest)| {
+            let tick = self.manifest_clock.fetch_add(1, Ordering::Relaxed);
+            last_used.store(tick, Ordering::Relaxed);
             Arc::clone(manifest)
         })
     }
 
     fn insert_cached_manifest(&self, key: String, manifest: Arc<ReaderManifest>) {
-        let mut guard = self.manifest_cache.write().unwrap();
+        let mut guard = self
+            .manifest_cache
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
         let tick = self.manifest_clock.fetch_add(1, Ordering::Relaxed);
         if guard.len() >= MANIFEST_CACHE_MAX && !guard.contains_key(&key) {
             if let Some(evict_key) = guard
                 .iter()
-                .min_by_key(|(_, (last_used, _))| *last_used)
+                .min_by_key(|(_, (last_used, _))| last_used.load(Ordering::Relaxed))
                 .map(|(k, _)| k.clone())
             {
                 guard.remove(&evict_key);
             }
         }
-        guard.insert(key, (tick, manifest));
+        guard.insert(key, (AtomicU64::new(tick), manifest));
+    }
+
+    pub fn cover_cache_path(paths: &AppPaths, identifier: &str) -> PathBuf {
+        if identifier.contains('/') {
+            paths
+                .cache_covers_dir
+                .join(format!("{}_sub.jpg", safe_id(identifier)))
+        } else {
+            paths
+                .cache_covers_dir
+                .join(format!("{}.jpg", safe_id(identifier)))
+        }
+    }
+
+    pub fn has_cached_cover(paths: &AppPaths, identifier: &str) -> bool {
+        Self::cover_cache_path(paths, identifier).is_file()
     }
 
     async fn fetch_book_reader_opts(
@@ -513,9 +619,10 @@ impl IiifService {
 
         let meta_title = meta.metadata.and_then(|m| m.title).and_then(|v| match v {
             serde_json::Value::String(s) => Some(s),
-            serde_json::Value::Array(arr) => {
-                arr.first().and_then(|x| x.as_str()).map(ToString::to_string)
-            }
+            serde_json::Value::Array(arr) => arr
+                .first()
+                .and_then(|x| x.as_str())
+                .map(ToString::to_string),
             _ => None,
         });
         let clean_base = MULTI_SPACE_RE
@@ -525,7 +632,11 @@ impl IiifService {
         let title = meta_title
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
-            .or_else(|| if clean_base.is_empty() { None } else { Some(clean_base) })
+            .or(if clean_base.is_empty() {
+                None
+            } else {
+                Some(clean_base)
+            })
             .unwrap_or_else(|| identifier.to_string());
 
         let encoded_sub_prefix = sub_prefix
@@ -568,7 +679,7 @@ impl IiifService {
             }
         }
 
-        let filecount = jp2_entry
+        let filecount = (jp2_entry
             .filecount
             .as_ref()
             .and_then(|v| match v {
@@ -576,7 +687,8 @@ impl IiifService {
                 serde_json::Value::String(s) => s.parse::<u64>().ok(),
                 _ => None,
             })
-            .unwrap_or(0) as usize;
+            .unwrap_or(0) as usize)
+            .min(MAX_FALLBACK_FILECOUNT);
 
         if filecount > 0 {
             let pages: Vec<ReaderPage> = (0..filecount)
@@ -641,7 +753,10 @@ impl IiifService {
         );
 
         let (book_reader_opts, scandata_res) = if sub_prefix.contains('#') {
-            tokio::join!(self.fetch_book_reader_opts(&root_id, &sub_prefix), scandata_fut)
+            tokio::join!(
+                self.fetch_book_reader_opts(&root_id, &sub_prefix),
+                scandata_fut
+            )
         } else {
             (None, scandata_fut.await)
         };
@@ -649,8 +764,7 @@ impl IiifService {
         if let Ok(res) = scandata_res {
             if res.status().is_success() {
                 if let Ok(xml) = res.text().await {
-                    let pages =
-                        parse_scandata_pages(&xml, identifier, book_reader_opts.as_ref());
+                    let pages = parse_scandata_pages(&xml, identifier, book_reader_opts.as_ref());
                     if !pages.is_empty() {
                         return Ok(ReaderManifest {
                             identifier: identifier.to_string(),
@@ -708,14 +822,15 @@ impl IiifService {
                                 .is_some_and(|n| n.to_lowercase() == target_lower)
                         })
                     });
-                let filecount = found
+                let filecount = (found
                     .and_then(|e| e.filecount.as_ref())
                     .and_then(|v| match v {
                         serde_json::Value::Number(n) => n.as_u64(),
                         serde_json::Value::String(s) => s.parse::<u64>().ok(),
                         _ => None,
                     })
-                    .unwrap_or(0) as usize;
+                    .unwrap_or(0) as usize)
+                    .min(MAX_FALLBACK_FILECOUNT);
                 if filecount > 0 {
                     let pages: Vec<ReaderPage> = (0..filecount)
                         .map(|idx| ReaderPage {
@@ -742,7 +857,7 @@ impl IiifService {
         Err(format!("Sub-book manifest unavailable for {identifier}"))
     }
 
-    async fn read_cached_file(path: PathBuf, touch: bool) -> Option<Vec<u8>> {
+    async fn read_cached_file(path: PathBuf, touch: bool) -> Option<Bytes> {
         tokio::task::spawn_blocking(move || {
             if !path.exists() {
                 return None;
@@ -750,18 +865,22 @@ impl IiifService {
             if touch {
                 touch_cache_file(&path);
             }
-            fs::read(&path).ok()
+            fs::read(&path).ok().map(Bytes::from)
         })
         .await
         .ok()
         .flatten()
     }
 
-    async fn write_cached_file(path: PathBuf, data: Arc<Vec<u8>>) {
-        let _ = tokio::task::spawn_blocking(move || {
-            let _ = write_file_atomic(&path, &data);
-        })
-        .await;
+    fn write_cached_file_bg(path: PathBuf, data: Bytes) {
+        tokio::spawn(async move {
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Err(err) = write_file_atomic(&path, &data) {
+                    tracing::warn!(path = %path.display(), error = %err, "Failed to persist cache file");
+                }
+            })
+            .await;
+        });
     }
 
     pub async fn get_reader_manifest(
@@ -792,7 +911,7 @@ impl IiifService {
                 let manifest = self.fetch_reader_manifest_remote(identifier).await?;
                 let arc = Arc::new(manifest);
                 if let Ok(json) = serde_json::to_vec(&*arc) {
-                    Self::write_cached_file(cache_file.clone(), Arc::new(json)).await;
+                    Self::write_cached_file_bg(cache_file.clone(), Bytes::from(json));
                 }
                 self.insert_cached_manifest(key.clone(), Arc::clone(&arc));
                 Ok(arc)
@@ -877,8 +996,7 @@ impl IiifService {
             return Err("IIIF manifest contained no pages".to_string());
         }
 
-        let title = extract_iiif_label(raw.get("label"))
-            .unwrap_or_else(|| identifier.to_string());
+        let title = extract_iiif_label(raw.get("label")).unwrap_or_else(|| identifier.to_string());
 
         let pages: Vec<ReaderPage> = canvases
             .iter()
@@ -886,20 +1004,7 @@ impl IiifService {
             .map(|(idx, c)| {
                 let lbl = extract_iiif_label(c.get("label"))
                     .unwrap_or_else(|| format!("Page {}", idx + 1));
-                let service_id = c
-                    .get("items")
-                    .and_then(|i| i.get(0))
-                    .and_then(|i0| i0.get("items"))
-                    .and_then(|i| i.get(0))
-                    .and_then(|i0| i0.get("body"))
-                    .and_then(|b| b.get("service"))
-                    .and_then(|s| s.get(0))
-                    .and_then(|s0| {
-                        s0.get("id")
-                            .or_else(|| s0.get("@id"))
-                            .and_then(|v| v.as_str())
-                            .map(ToString::to_string)
-                    });
+                let service_id = extract_canvas_service_id(c);
                 let width = c.get("width").and_then(|w| w.as_i64()).unwrap_or(1200);
                 let height = c.get("height").and_then(|h| h.as_i64()).unwrap_or(1600);
                 ReaderPage {
@@ -929,20 +1034,30 @@ impl IiifService {
         identifier: &str,
         page_index: usize,
         width: i64,
-    ) -> Result<(Vec<u8>, String), String> {
+    ) -> Result<(Bytes, String), String> {
         let clamped_width = width.clamp(150, 2800);
-        let cache_name = format!("{}_{}_w{}.jpg", safe_id(identifier), page_index, clamped_width);
+        let cache_name = format!(
+            "{}_{}_w{}.jpg",
+            safe_id(identifier),
+            page_index,
+            clamped_width
+        );
         let cache_path = paths.cache_pages_dir.join(&cache_name);
 
         if let Some(bytes) = Self::read_cached_file(cache_path.clone(), true).await {
-            return Ok((bytes, "image/jpeg".to_string()));
+            let ct = sniff_image_content_type(&bytes)
+                .unwrap_or("image/jpeg")
+                .to_string();
+            return Ok((bytes, ct));
         }
 
-        let (arc_bytes, ct) = self
-            .in_flight_pages
+        self.in_flight_pages
             .run(cache_name.clone(), || async {
                 if let Some(bytes) = Self::read_cached_file(cache_path.clone(), true).await {
-                    return Ok((Arc::new(bytes), "image/jpeg".to_string()));
+                    let ct = sniff_image_content_type(&bytes)
+                        .unwrap_or("image/jpeg")
+                        .to_string();
+                    return Ok((bytes, ct));
                 }
 
                 let mut service_id: Option<String> = None;
@@ -950,6 +1065,12 @@ impl IiifService {
                 let mut page_width = 1200i64;
 
                 if let Ok(manifest) = self.get_reader_manifest(paths, identifier).await {
+                    if manifest.page_count > 0 && page_index >= manifest.page_count {
+                        return Err(format!(
+                            "Page index {page_index} out of bounds (page count: {})",
+                            manifest.page_count
+                        ));
+                    }
                     if let Some(page_meta) = manifest.pages.get(page_index) {
                         service_id = page_meta.service_id.clone();
                         book_reader_url = page_meta.book_reader_url.clone();
@@ -1037,13 +1158,16 @@ impl IiifService {
                                 .unwrap_or("image/jpeg")
                                 .to_string();
                             if let Ok(bytes) = res.bytes().await {
-                                let buf = Arc::new(bytes.to_vec());
-                                if cache.get_cache_settings(user_db).pages_limit_mb > 0 {
-                                    Self::write_cached_file(cache_path.clone(), Arc::clone(&buf))
-                                        .await;
-                                    cache.maybe_prune_async(CacheKind::Pages, user_db, paths);
+                                if let Some(valid_ct) = validate_image_payload(&ct, &bytes) {
+                                    if cache.get_cache_settings(user_db).pages_limit_mb > 0 {
+                                        Self::write_cached_file_bg(
+                                            cache_path.clone(),
+                                            bytes.clone(),
+                                        );
+                                        cache.maybe_prune_async(CacheKind::Pages, user_db, paths);
+                                    }
+                                    return Ok((bytes, valid_ct));
                                 }
-                                return Ok((buf, ct));
                             }
                         }
                     } else if url.contains(&format!("/full/{clamped_width},/")) {
@@ -1054,10 +1178,7 @@ impl IiifService {
 
                 Err(format!("Failed to fetch page {page_index} for {identifier}"))
             })
-            .await?;
-
-        let bytes = Arc::try_unwrap(arc_bytes).unwrap_or_else(|a| (*a).clone());
-        Ok((bytes, ct))
+            .await
     }
 
     pub async fn fetch_cover_image(
@@ -1067,7 +1188,7 @@ impl IiifService {
         cache: &CacheManager,
         identifier: &str,
         is_restricted: bool,
-    ) -> Result<(Vec<u8>, String, bool), String> {
+    ) -> Result<(Bytes, String, bool), String> {
         let is_composite = identifier.contains('/');
         let cache_name = if is_composite {
             format!("{}_sub.jpg", safe_id(identifier))
@@ -1076,14 +1197,19 @@ impl IiifService {
         };
         let cache_path = paths.cache_covers_dir.join(&cache_name);
         if let Some(bytes) = Self::read_cached_file(cache_path.clone(), true).await {
-            return Ok((bytes, "image/jpeg".to_string(), false));
+            let ct = sniff_image_content_type(&bytes)
+                .unwrap_or("image/jpeg")
+                .to_string();
+            return Ok((bytes, ct, false));
         }
 
-        let (arc_bytes, ct, is_fallback) = self
-            .in_flight_covers
+        self.in_flight_covers
             .run(cache_name.clone(), || async {
                 if let Some(bytes) = Self::read_cached_file(cache_path.clone(), true).await {
-                    return Ok((Arc::new(bytes), "image/jpeg".to_string(), false));
+                    let ct = sniff_image_content_type(&bytes)
+                        .unwrap_or("image/jpeg")
+                        .to_string();
+                    return Ok((bytes, ct, false));
                 }
 
                 let mut rate_limited = false;
@@ -1117,88 +1243,133 @@ impl IiifService {
                                     .unwrap_or("image/jpeg")
                                     .to_string();
                                 if let Ok(bytes) = res.bytes().await {
-                                    let buf = Arc::new(bytes.to_vec());
-                                    if cache.get_cache_settings(user_db).covers_limit_mb > 0 {
-                                        Self::write_cached_file(
-                                            cache_path.clone(),
-                                            Arc::clone(&buf),
-                                        )
-                                        .await;
-                                        cache.maybe_prune_async(CacheKind::Covers, user_db, paths);
+                                    if let Some(valid_ct) = validate_image_payload(&ct, &bytes) {
+                                        if cache.get_cache_settings(user_db).covers_limit_mb > 0 {
+                                            Self::write_cached_file_bg(
+                                                cache_path.clone(),
+                                                bytes.clone(),
+                                            );
+                                            cache.maybe_prune_async(
+                                                CacheKind::Covers,
+                                                user_db,
+                                                paths,
+                                            );
+                                        }
+                                        return Ok((bytes, valid_ct, false));
                                     }
-                                    return Ok((buf, ct, false));
                                 }
                             }
                         }
                     }
 
                     if !rate_limited {
-                        if let Ok((buf, ct)) = self
+                        if let Ok((bytes, ct)) = self
                             .fetch_page_image(paths, user_db, cache, identifier, 0, 360)
                             .await
                         {
-                            let arc = Arc::new(buf);
-                            if cache.get_cache_settings(user_db).covers_limit_mb > 0 {
-                                Self::write_cached_file(cache_path.clone(), Arc::clone(&arc))
-                                    .await;
-                                cache.maybe_prune_async(CacheKind::Covers, user_db, paths);
-                            }
-                            return Ok((arc, ct, false));
+                            return Ok((bytes, ct, false));
                         }
                     }
                 }
 
                 let root_identifier = identifier.split('/').next().unwrap_or(identifier);
-                let root_cache_path = paths
-                    .cache_covers_dir
-                    .join(format!("{}.jpg", safe_id(root_identifier)));
+                let root_cache_name = format!("{}.jpg", safe_id(root_identifier));
+                let root_cache_path = paths.cache_covers_dir.join(&root_cache_name);
                 if is_composite {
-                    if let Some(bytes) =
-                        Self::read_cached_file(root_cache_path.clone(), true).await
+                    if let Some(bytes) = Self::read_cached_file(root_cache_path.clone(), true).await
                     {
-                        return Ok((Arc::new(bytes), "image/jpeg".to_string(), true));
+                        let ct = sniff_image_content_type(&bytes)
+                            .unwrap_or("image/jpeg")
+                            .to_string();
+                        return Ok((bytes, ct, true));
                     }
                 }
 
-                let url = format!(
-                    "https://archive.org/services/img/{}",
-                    urlencoding::encode(root_identifier)
-                );
-                let res = fetch_with_retry_limited(
-                    &self.client,
-                    &url,
-                    |c, u| c.get(u).header("User-Agent", USER_AGENT),
-                    &self.cover_semaphore,
-                    RetryOptions {
-                        retries: 1,
-                        base_delay_ms: 500,
-                        timeout_ms: Some(8_000),
-                        max_retry_wait_ms: Some(3_000),
-                    },
-                )
-                .await?;
+                let (bytes, ct) = self
+                    .in_flight_root_covers
+                    .run(root_cache_name, || async {
+                        if let Some(bytes) =
+                            Self::read_cached_file(root_cache_path.clone(), true).await
+                        {
+                            let ct = sniff_image_content_type(&bytes)
+                                .unwrap_or("image/jpeg")
+                                .to_string();
+                            return Ok((bytes, ct));
+                        }
+                        let url = format!(
+                            "https://archive.org/services/img/{}",
+                            urlencoding::encode(root_identifier)
+                        );
+                        let res = fetch_with_retry_limited(
+                            &self.client,
+                            &url,
+                            |c, u| c.get(u).header("User-Agent", USER_AGENT),
+                            &self.cover_semaphore,
+                            RetryOptions {
+                                retries: 1,
+                                base_delay_ms: 500,
+                                timeout_ms: Some(8_000),
+                                max_retry_wait_ms: Some(3_000),
+                            },
+                        )
+                        .await?;
 
-                if !res.status().is_success() {
-                    return Err(format!("Cover unavailable (HTTP {})", res.status()));
-                }
-                let ct = res
-                    .headers()
-                    .get("content-type")
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or("image/jpeg")
-                    .to_string();
-                let buf = Arc::new(res.bytes().await.map_err(|e| e.to_string())?.to_vec());
-                if cache.get_cache_settings(user_db).covers_limit_mb > 0 {
-                    Self::write_cached_file(root_cache_path.clone(), Arc::clone(&buf)).await;
-                    cache.maybe_prune_async(CacheKind::Covers, user_db, paths);
-                }
-                Ok((buf, ct, is_composite))
+                        if !res.status().is_success() {
+                            return Err(format!("Cover unavailable (HTTP {})", res.status()));
+                        }
+                        let ct = res
+                            .headers()
+                            .get("content-type")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("image/jpeg")
+                            .to_string();
+                        let bytes = res.bytes().await.map_err(|e| e.to_string())?;
+                        let valid_ct = validate_image_payload(&ct, &bytes).ok_or_else(|| {
+                            "Upstream cover response was not a valid image".to_string()
+                        })?;
+                        if cache.get_cache_settings(user_db).covers_limit_mb > 0 {
+                            Self::write_cached_file_bg(root_cache_path.clone(), bytes.clone());
+                            cache.maybe_prune_async(CacheKind::Covers, user_db, paths);
+                        }
+                        Ok((bytes, valid_ct))
+                    })
+                    .await?;
+                Ok((bytes, ct, is_composite))
             })
-            .await?;
-
-        let bytes = Arc::try_unwrap(arc_bytes).unwrap_or_else(|a| (*a).clone());
-        Ok((bytes, ct, is_fallback))
+            .await
     }
+}
+
+fn extract_canvas_service_id(c: &serde_json::Value) -> Option<String> {
+    // IIIF v3 path: items[0].items[0].body.service[0].(id|@id)
+    if let Some(id) = c
+        .get("items")
+        .and_then(|i| i.get(0))
+        .and_then(|i0| i0.get("items"))
+        .and_then(|i| i.get(0))
+        .and_then(|i0| i0.get("body"))
+        .and_then(|b| b.get("service"))
+        .and_then(|s| s.get(0))
+        .and_then(|s0| {
+            s0.get("id")
+                .or_else(|| s0.get("@id"))
+                .and_then(|v| v.as_str())
+        })
+    {
+        return Some(id.to_string());
+    }
+    // IIIF v2 path: images[0].resource.service.(@id|id)
+    c.get("images")
+        .and_then(|imgs| imgs.get(0))
+        .and_then(|img0| img0.get("resource"))
+        .and_then(|res| res.get("service"))
+        .and_then(|s| s.get(0).or(Some(s)))
+        .and_then(|s0| {
+            s0.get("@id")
+                .or_else(|| s0.get("id"))
+                .and_then(|v| v.as_str())
+        })
+        .map(ToString::to_string)
 }
 
 fn extract_iiif_label(val: Option<&serde_json::Value>) -> Option<String> {
@@ -1214,7 +1385,11 @@ fn extract_iiif_label(val: Option<&serde_json::Value>) -> Option<String> {
             if let Some(s) = v.as_str() {
                 return Some(s.to_string());
             }
-            if let Some(s) = v.as_array().and_then(|a| a.first()).and_then(|x| x.as_str()) {
+            if let Some(s) = v
+                .as_array()
+                .and_then(|a| a.first())
+                .and_then(|x| x.as_str())
+            {
                 return Some(s.to_string());
             }
         }
@@ -1225,6 +1400,7 @@ fn extract_iiif_label(val: Option<&serde_json::Value>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn encodes_slash_in_composite_pack_identifiers() {
@@ -1385,9 +1561,10 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(15)).await;
 
         let m2 = Arc::clone(&map);
-        let waiter = tokio::spawn(async move {
-            m2.run("page-abort".into(), || async move { Ok(77) }).await
-        });
+        let waiter =
+            tokio::spawn(
+                async move { m2.run("page-abort".into(), || async move { Ok(77) }).await },
+            );
 
         tokio::time::sleep(Duration::from_millis(15)).await;
         leader.abort();
@@ -1397,7 +1574,7 @@ mod tests {
 
     #[test]
     fn manifest_cache_stores_evicts_and_clears() {
-        let svc = IiifService::new();
+        let svc = IiifService::new(Client::new());
         for i in 0..=MANIFEST_CACHE_MAX {
             let m = Arc::new(ReaderManifest {
                 identifier: format!("id-{i}"),
@@ -1410,9 +1587,66 @@ mod tests {
 
         // Oldest entry ("id-0") should have been evicted when inserting entry MANIFEST_CACHE_MAX.
         assert!(svc.get_cached_manifest("id-0").is_none());
-        assert!(svc.get_cached_manifest(&format!("id-{MANIFEST_CACHE_MAX}")).is_some());
+        assert!(svc
+            .get_cached_manifest(&format!("id-{MANIFEST_CACHE_MAX}"))
+            .is_some());
 
         svc.clear_manifest_cache();
-        assert!(svc.get_cached_manifest(&format!("id-{MANIFEST_CACHE_MAX}")).is_none());
+        assert!(svc
+            .get_cached_manifest(&format!("id-{MANIFEST_CACHE_MAX}"))
+            .is_none());
+    }
+
+    #[test]
+    fn extracts_iiif_v2_and_v3_service_ids() {
+        let v2 = serde_json::json!({
+            "images": [{
+                "resource": {
+                    "service": { "@id": "https://iiif.archive.org/image/iiif/2/foo" }
+                }
+            }]
+        });
+        assert_eq!(
+            extract_canvas_service_id(&v2).as_deref(),
+            Some("https://iiif.archive.org/image/iiif/2/foo")
+        );
+
+        let v3 = serde_json::json!({
+            "items": [{
+                "items": [{
+                    "body": {
+                        "service": [{ "id": "https://iiif.archive.org/image/iiif/3/bar" }]
+                    }
+                }]
+            }]
+        });
+        assert_eq!(
+            extract_canvas_service_id(&v3).as_deref(),
+            Some("https://iiif.archive.org/image/iiif/3/bar")
+        );
+    }
+
+    #[test]
+    fn safe_id_prevents_collisions_reserved_names_and_long_paths() {
+        assert_ne!(safe_id("foo/bar"), safe_id("foo_bar"));
+        assert!(safe_id("CON") != "CON");
+        assert!(safe_id("nul.txt").starts_with("id_"));
+        let long = "a".repeat(250);
+        assert!(safe_id(&long).len() <= 100);
+    }
+
+    #[test]
+    fn validates_image_payload_rejects_html_and_empty() {
+        assert!(validate_image_payload("image/jpeg", &[]).is_none());
+        assert!(validate_image_payload("text/html", b"<html>error</html>").is_none());
+        assert_eq!(
+            validate_image_payload("application/octet-stream", &[0xFF, 0xD8, 0xFF, 0xE0])
+                .as_deref(),
+            Some("image/jpeg")
+        );
+        assert_eq!(
+            validate_image_payload("image/png", b"\x89PNG\r\n\x1a\n1234").as_deref(),
+            Some("image/png")
+        );
     }
 }

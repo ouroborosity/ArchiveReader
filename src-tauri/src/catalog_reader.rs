@@ -1,5 +1,5 @@
 use crate::featured::FEATURED_MAGAZINES;
-use crate::user_db::{UserDb, UserIssueOverrideRow};
+use crate::user_db::{UserDb, UserIssueOverrideRow, UserSeriesPrefRow};
 use archive_core::language::normalize_language;
 use archive_core::packs::{
     parse_pack_id_from_filename, PackMeta, SYNC_KEY_PACK_CATEGORIES_JSON,
@@ -11,12 +11,12 @@ use archive_core::types::{IssueRow, SeriesRow};
 use regex::Regex;
 use rusqlite::{params_from_iter, types::Value, Connection, OpenFlags, OptionalExtension};
 use serde::Serialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::sync::{LazyLock, Mutex};
+use std::path::Path;
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-static NON_WORD_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"[^\p{L}\p{N}\s]").unwrap());
+static NON_WORD_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^\p{L}\p{N}\s]").unwrap());
 
 #[derive(Debug, Clone, Default)]
 pub struct SeriesSearchFilters {
@@ -52,7 +52,6 @@ pub struct CatalogInfo {
     pub available: bool,
     pub version: Option<String>,
     pub built_at: Option<i64>,
-    pub last_full_sync_date: Option<String>,
     pub issue_count: i64,
     pub series_count: i64,
     pub series_count_over_5: i64,
@@ -67,6 +66,14 @@ pub struct AvailableFilters {
     pub countries: Vec<String>,
     pub languages: Vec<String>,
     pub publishers: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeriesSearchPage {
+    pub series: Vec<SeriesRow>,
+    pub total_count: usize,
+    pub has_more: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -92,9 +99,9 @@ pub struct FeaturedEntry {
     pub cover_identifier: Option<String>,
 }
 
-struct PackHandle {
+struct PackEntry {
     meta: PackMeta,
-    conn: Connection,
+    conn: Mutex<Connection>,
     version: Option<String>,
     built_at: Option<i64>,
     issue_count: i64,
@@ -104,7 +111,7 @@ struct PackHandle {
     language_reverse_map: HashMap<String, Vec<String>>,
 }
 
-impl PackHandle {
+impl PackEntry {
     fn info(&self) -> InstalledPackInfo {
         InstalledPackInfo {
             id: self.meta.id.clone(),
@@ -119,12 +126,58 @@ impl PackHandle {
             db_size_bytes: self.db_size_bytes,
         }
     }
+
+    fn lock_conn(&self) -> MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(|e| {
+            tracing::error!(pack_id = %self.meta.id, "Recovering poisoned pack connection mutex");
+            e.into_inner()
+        })
+    }
 }
+
+type PackMap = BTreeMap<String, Arc<PackEntry>>;
 
 pub struct CatalogReader {
     paths: AppPaths,
-    packs: Mutex<Option<HashMap<String, PackHandle>>>,
+    packs: RwLock<Option<PackMap>>,
     available_filters_cache: Mutex<HashMap<String, AvailableFilters>>,
+}
+
+fn read_packs_guard(rw: &RwLock<Option<PackMap>>) -> RwLockReadGuard<'_, Option<PackMap>> {
+    rw.read().unwrap_or_else(|e| {
+        tracing::error!("Recovering poisoned CatalogReader RwLock (read)");
+        e.into_inner()
+    })
+}
+
+fn write_packs_guard(rw: &RwLock<Option<PackMap>>) -> RwLockWriteGuard<'_, Option<PackMap>> {
+    rw.write().unwrap_or_else(|e| {
+        tracing::error!("Recovering poisoned CatalogReader RwLock (write)");
+        e.into_inner()
+    })
+}
+
+fn lock_filters(
+    m: &Mutex<HashMap<String, AvailableFilters>>,
+) -> MutexGuard<'_, HashMap<String, AvailableFilters>> {
+    m.lock().unwrap_or_else(|e| {
+        tracing::error!("Recovering poisoned filters cache mutex");
+        e.into_inner()
+    })
+}
+
+fn escape_like(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '\\' | '%' | '_' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 
 fn humanize_pack_id(id: &str) -> String {
@@ -150,15 +203,47 @@ fn read_sync_state(conn: &Connection, key: &str) -> Option<String> {
     .flatten()
 }
 
-fn open_pack_handle(pack_id: &str, path: &std::path::Path) -> Option<PackHandle> {
+fn has_v3_join_tables(conn: &Connection) -> bool {
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('series_categories', 'series_tags')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    count == 2
+}
+
+fn open_pack_entry(pack_id: &str, path: &Path) -> Option<Arc<PackEntry>> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = Connection::open_with_flags(path, flags).ok()?;
-    let _ = conn.execute_batch(
-        "PRAGMA busy_timeout = 10000;
-         PRAGMA cache_size = -16000;
-         PRAGMA temp_store = MEMORY;
-         PRAGMA mmap_size = 67108864;",
-    );
+    let conn = match Connection::open_with_flags(path, flags) {
+        Ok(c) => c,
+        Err(err) => {
+            tracing::warn!(pack_id = pack_id, error = %err, "Failed to open catalog pack");
+            return None;
+        }
+    };
+
+    #[cfg(mobile)]
+    let pragmas = "PRAGMA busy_timeout = 10000;
+                   PRAGMA cache_size = -4000;
+                   PRAGMA temp_store = MEMORY;
+                   PRAGMA mmap_size = 16777216;";
+    #[cfg(not(mobile))]
+    let pragmas = "PRAGMA busy_timeout = 10000;
+                   PRAGMA cache_size = -16000;
+                   PRAGMA temp_store = MEMORY;
+                   PRAGMA mmap_size = 67108864;";
+    let _ = conn.execute_batch(pragmas);
+
+    if !has_v3_join_tables(&conn) {
+        tracing::warn!(
+            pack_id = pack_id,
+            path = %path.display(),
+            "Skipping catalog pack missing Schema v3 join tables (please update catalog pack)"
+        );
+        return None;
+    }
 
     let id = read_sync_state(&conn, SYNC_KEY_PACK_ID)
         .filter(|s| !s.is_empty())
@@ -221,7 +306,7 @@ fn open_pack_handle(pack_id: &str, path: &std::path::Path) -> Option<PackHandle>
         }
     }
 
-    Some(PackHandle {
+    Some(Arc::new(PackEntry {
         meta: PackMeta {
             id,
             label,
@@ -229,7 +314,7 @@ fn open_pack_handle(pack_id: &str, path: &std::path::Path) -> Option<PackHandle>
             default_installed,
             categories,
         },
-        conn,
+        conn: Mutex::new(conn),
         version,
         built_at,
         issue_count,
@@ -237,7 +322,7 @@ fn open_pack_handle(pack_id: &str, path: &std::path::Path) -> Option<PackHandle>
         series_count_over_5,
         db_size_bytes,
         language_reverse_map,
-    })
+    }))
 }
 
 fn sort_installed_packs(list: &mut [InstalledPackInfo]) {
@@ -252,7 +337,7 @@ fn append_common_series_filters(
     where_clauses: &mut Vec<String>,
     params: &mut Vec<Value>,
     filters: &SeriesSearchFilters,
-    handle: &PackHandle,
+    entry: &PackEntry,
 ) {
     if filters.open_only {
         where_clauses.push("s.open_issue_count > 0".to_string());
@@ -279,29 +364,35 @@ fn append_common_series_filters(
         }
     }
     if let Some(ref category) = filters.category {
-        if !category.is_empty() {
-            where_clauses.push("LOWER(COALESCE(s.categories, '')) LIKE ?".to_string());
-            params.push(Value::from(format!("%{}%", category.to_lowercase())));
+        let trimmed = category.trim();
+        if !trimmed.is_empty() {
+            where_clauses.push(
+                "EXISTS (SELECT 1 FROM series_categories sc WHERE sc.series_id = s.id AND sc.category = ?)".to_string(),
+            );
+            params.push(Value::from(trimmed.to_string()));
         }
     }
     if let Some(ref tag) = filters.tag {
-        let trimmed = tag.trim();
+        let trimmed = tag.trim().to_lowercase();
         if !trimmed.is_empty() {
-            where_clauses.push("LOWER(COALESCE(s.tags, '')) LIKE ?".to_string());
-            params.push(Value::from(format!("%{}%", trimmed.to_lowercase())));
+            where_clauses.push(
+                "EXISTS (SELECT 1 FROM series_tags st WHERE st.series_id = s.id AND st.tag LIKE ? ESCAPE '\\')".to_string(),
+            );
+            params.push(Value::from(format!("%{}%", escape_like(&trimmed))));
         }
     }
     if let Some(ref country) = filters.country {
-        if !country.is_empty() {
-            where_clauses.push("LOWER(COALESCE(s.country, '')) LIKE ?".to_string());
-            params.push(Value::from(format!("%{}%", country.to_lowercase())));
+        let trimmed = country.trim().to_lowercase();
+        if !trimmed.is_empty() {
+            where_clauses.push("LOWER(COALESCE(s.country, '')) LIKE ? ESCAPE '\\'".to_string());
+            params.push(Value::from(format!("%{}%", escape_like(&trimmed))));
         }
     }
     if let Some(ref language) = filters.language {
         if !language.is_empty() {
-            let norm_lang = normalize_language(Some(language))
-                .unwrap_or_else(|| language.trim().to_string());
-            if let Some(raw_values) = handle.language_reverse_map.get(&norm_lang.to_lowercase()) {
+            let norm_lang =
+                normalize_language(Some(language)).unwrap_or_else(|| language.trim().to_string());
+            if let Some(raw_values) = entry.language_reverse_map.get(&norm_lang.to_lowercase()) {
                 if !raw_values.is_empty() {
                     let ph = vec!["?"; raw_values.len()].join(", ");
                     where_clauses.push(format!("s.language IN ({ph})"));
@@ -310,15 +401,20 @@ fn append_common_series_filters(
                     }
                 }
             } else {
-                where_clauses.push("LOWER(COALESCE(s.language, '')) LIKE ?".to_string());
-                params.push(Value::from(format!("%{}%", language.to_lowercase())));
+                where_clauses
+                    .push("LOWER(COALESCE(s.language, '')) LIKE ? ESCAPE '\\'".to_string());
+                params.push(Value::from(format!(
+                    "%{}%",
+                    escape_like(&language.to_lowercase())
+                )));
             }
         }
     }
     if let Some(ref publisher) = filters.publisher {
-        if !publisher.is_empty() {
-            where_clauses.push("LOWER(COALESCE(s.publisher, '')) LIKE ?".to_string());
-            params.push(Value::from(format!("%{}%", publisher.to_lowercase())));
+        let trimmed = publisher.trim().to_lowercase();
+        if !trimmed.is_empty() {
+            where_clauses.push("LOWER(COALESCE(s.publisher, '')) LIKE ? ESCAPE '\\'".to_string());
+            params.push(Value::from(format!("%{}%", escape_like(&trimmed))));
         }
     }
 }
@@ -328,7 +424,8 @@ fn build_fts_prefix_query(trimmed: &str) -> Option<String> {
     let tokens: Vec<String> = cleaned
         .split_whitespace()
         .filter(|t| !t.is_empty())
-        .map(|t| format!("{t}*"))
+        // Quote each token so FTS5 operators (AND, OR, NOT, NEAR) are treated as literal search terms.
+        .map(|t| format!("\"{}\"*", t.replace('"', "")))
         .collect();
     if tokens.is_empty() {
         None
@@ -337,27 +434,69 @@ fn build_fts_prefix_query(trimmed: &str) -> Option<String> {
     }
 }
 
+fn overlay_series_pref_from(mut row: SeriesRow, pref: Option<&UserSeriesPrefRow>) -> SeriesRow {
+    let Some(pref) = pref else {
+        return row;
+    };
+    if let Some(ref v) = pref.name {
+        row.name = v.clone();
+    }
+    if let Some(ref v) = pref.cadence {
+        row.cadence = v.clone();
+    }
+    if let Some(ref v) = pref.timeline_mode {
+        row.timeline_mode = v.clone();
+    }
+    if let Some(ref v) = pref.wiki_status {
+        row.wiki_status = v.clone();
+    }
+    if pref.wiki_status.as_deref() == Some("unlinked") {
+        row.wiki_title = None;
+        row.wiki_summary = None;
+        row.wiki_url = None;
+        row.wiki_thumbnail = None;
+        row.wiki_wikidata_id = None;
+        row.wiki_facts_json = None;
+    } else {
+        if pref.wiki_title.is_some() {
+            row.wiki_title = pref.wiki_title.clone();
+        }
+        if pref.wiki_summary.is_some() {
+            row.wiki_summary = pref.wiki_summary.clone();
+        }
+        if pref.wiki_url.is_some() {
+            row.wiki_url = pref.wiki_url.clone();
+        }
+        if pref.wiki_thumbnail.is_some() {
+            row.wiki_thumbnail = pref.wiki_thumbnail.clone();
+        }
+        if pref.wiki_wikidata_id.is_some() {
+            row.wiki_wikidata_id = pref.wiki_wikidata_id.clone();
+        }
+        if pref.wiki_facts_json.is_some() {
+            row.wiki_facts_json = pref.wiki_facts_json.clone();
+        }
+    }
+    if pref.country.is_some() {
+        row.country = pref.country.clone();
+    }
+    if pref.language.is_some() {
+        row.language = pref.language.clone();
+    }
+    row
+}
+
 impl CatalogReader {
     pub fn new(paths: AppPaths) -> Self {
         Self {
             paths,
-            packs: Mutex::new(None),
+            packs: RwLock::new(None),
             available_filters_cache: Mutex::new(HashMap::new()),
         }
     }
 
-    pub fn close(&self) {
-        self.available_filters_cache.lock().unwrap().clear();
-        *self.packs.lock().unwrap() = None;
-    }
-
-    pub fn reload(&self) {
-        self.close();
-        self.with_packs(|_| ());
-    }
-
-    fn discover_packs(&self) -> HashMap<String, PackHandle> {
-        let mut map = HashMap::new();
+    fn discover_packs(&self) -> PackMap {
+        let mut map = BTreeMap::new();
         let Ok(entries) = fs::read_dir(&self.paths.data_dir) else {
             return map;
         };
@@ -372,41 +511,74 @@ impl CatalogReader {
             let Some(pack_id) = parse_pack_id_from_filename(filename) else {
                 continue;
             };
-            if let Some(handle) = open_pack_handle(pack_id, &path) {
+            if let Some(handle) = open_pack_entry(pack_id, &path) {
                 map.insert(pack_id.to_string(), handle);
             }
         }
         map
     }
 
-    fn with_packs<F, R>(&self, f: F) -> R
-    where
-        F: FnOnce(&HashMap<String, PackHandle>) -> R,
-    {
-        let mut guard = self.packs.lock().unwrap();
+    fn ensure_loaded(&self) {
+        if read_packs_guard(&self.packs).is_some() {
+            return;
+        }
+        let mut guard = write_packs_guard(&self.packs);
         if guard.is_none() {
             *guard = Some(self.discover_packs());
         }
-        f(guard.as_ref().unwrap())
+    }
+
+    fn snapshot_packs(&self, pack_filter: Option<&str>) -> Vec<Arc<PackEntry>> {
+        self.ensure_loaded();
+        let guard = read_packs_guard(&self.packs);
+        let Some(map) = guard.as_ref() else {
+            return Vec::new();
+        };
+        if let Some(filter) = pack_filter.filter(|s| !s.is_empty()) {
+            return map.get(filter).cloned().into_iter().collect();
+        }
+        map.values().cloned().collect()
+    }
+
+    /// Run a filesystem swap for `pack_id` while holding the exclusive packs write lock,
+    /// ensuring no concurrent reader can reopen the SQLite/mmap handle mid-swap on Windows.
+    pub fn with_exclusive_swap<F, T>(&self, pack_id: &str, op: F) -> T
+    where
+        F: FnOnce() -> T,
+    {
+        let mut guard = write_packs_guard(&self.packs);
+        // Drop any cached handle for this pack so Windows releases file/mmap handles.
+        if let Some(map) = guard.as_mut() {
+            map.remove(pack_id);
+        }
+        let result = op();
+        // Reload only this single pack (leaving all other pack connections untouched).
+        if let Some(map) = guard.as_mut() {
+            if let Ok(path) = self.paths.pack_db_path(pack_id) {
+                if path.is_file() {
+                    if let Some(entry) = open_pack_entry(pack_id, &path) {
+                        map.insert(pack_id.to_string(), entry);
+                    }
+                }
+            }
+        }
+        lock_filters(&self.available_filters_cache).clear();
+        result
     }
 
     pub fn get_installed_packs(&self) -> Vec<InstalledPackInfo> {
-        let mut list: Vec<InstalledPackInfo> = self.with_packs(|packs| {
-            packs.values().map(PackHandle::info).collect()
-        });
+        let entries = self.snapshot_packs(None);
+        let mut list: Vec<InstalledPackInfo> = entries.iter().map(|e| e.info()).collect();
         sort_installed_packs(&mut list);
         list
     }
 
     pub fn get_catalog_info(&self) -> CatalogInfo {
-        let mut installed_packs = self.get_installed_packs();
+        let entries = self.snapshot_packs(None);
+        let mut installed_packs: Vec<InstalledPackInfo> =
+            entries.iter().map(|e| e.info()).collect();
         sort_installed_packs(&mut installed_packs);
         let available = !installed_packs.is_empty();
-        let issue_count: i64 = installed_packs.iter().map(|p| p.issue_count).sum();
-        let series_count: i64 = installed_packs.iter().map(|p| p.series_count).sum();
-        let series_count_over_5: i64 = self.with_packs(|packs| {
-            packs.values().map(|p| p.series_count_over_5).sum()
-        });
         let db_size_bytes: u64 = installed_packs.iter().map(|p| p.db_size_bytes).sum();
         let built_at = installed_packs.iter().filter_map(|p| p.built_at).max();
         let version = installed_packs
@@ -415,11 +587,50 @@ impl CatalogReader {
             .or_else(|| installed_packs.first())
             .and_then(|p| p.version.clone());
 
+        let (issue_count, series_count, series_count_over_5) = if entries.len() <= 1 {
+            (
+                entries.iter().map(|e| e.issue_count).sum(),
+                entries.iter().map(|e| e.series_count).sum(),
+                entries.iter().map(|e| e.series_count_over_5).sum(),
+            )
+        } else {
+            // Deduplicate overlapping series/issues across subpacks for accurate library totals.
+            let mut seen_series: HashSet<String> = HashSet::new();
+            let mut over_5: i64 = 0;
+            let mut total_issues: i64 = 0;
+            let mut seen_issues: HashSet<String> = HashSet::new();
+            for entry in &entries {
+                let conn = entry.lock_conn();
+                if let Ok(mut stmt) =
+                    conn.prepare_cached("SELECT id, issue_count FROM series WHERE issue_count > 0")
+                {
+                    if let Ok(rows) =
+                        stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+                    {
+                        for (id, cnt) in rows.flatten() {
+                            if seen_series.insert(id) && cnt > 5 {
+                                over_5 += 1;
+                            }
+                        }
+                    }
+                }
+                if let Ok(mut stmt) = conn.prepare_cached("SELECT identifier FROM issues") {
+                    if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+                        for id in rows.flatten() {
+                            if seen_issues.insert(id) {
+                                total_issues += 1;
+                            }
+                        }
+                    }
+                };
+            }
+            (total_issues, seen_series.len() as i64, over_5)
+        };
+
         CatalogInfo {
             available,
             version,
             built_at,
-            last_full_sync_date: None,
             issue_count,
             series_count,
             series_count_over_5,
@@ -428,84 +639,54 @@ impl CatalogReader {
         }
     }
 
-    fn overlay_series_pref(&self, user_db: &UserDb, mut row: SeriesRow) -> SeriesRow {
-        if let Some(pref) = user_db.get_user_series_pref(&row.id) {
-            if let Some(v) = pref.name {
-                row.name = v;
-            }
-            if let Some(v) = pref.cadence {
-                row.cadence = v;
-            }
-            if let Some(v) = pref.timeline_mode {
-                row.timeline_mode = v;
-            }
-            if let Some(v) = pref.wiki_status {
-                row.wiki_status = v;
-            }
-            if pref.wiki_title.is_some() {
-                row.wiki_title = pref.wiki_title;
-            }
-            if pref.wiki_summary.is_some() {
-                row.wiki_summary = pref.wiki_summary;
-            }
-            if pref.wiki_url.is_some() {
-                row.wiki_url = pref.wiki_url;
-            }
-            if pref.wiki_thumbnail.is_some() {
-                row.wiki_thumbnail = pref.wiki_thumbnail;
-            }
-            if pref.wiki_wikidata_id.is_some() {
-                row.wiki_wikidata_id = pref.wiki_wikidata_id;
-            }
-            if pref.wiki_facts_json.is_some() {
-                row.wiki_facts_json = pref.wiki_facts_json;
-            }
-            if pref.country.is_some() {
-                row.country = pref.country;
-            }
-            if pref.language.is_some() {
-                row.language = pref.language;
+    pub fn is_issue_restricted(&self, identifier: &str) -> bool {
+        for entry in self.snapshot_packs(None) {
+            let conn = entry.lock_conn();
+            if let Ok(Some(flag)) = conn
+                .prepare_cached("SELECT access_restricted FROM issues WHERE identifier = ?")
+                .and_then(|mut st| {
+                    st.query_row([identifier], |r| r.get::<_, i64>(0))
+                        .optional()
+                })
+            {
+                return flag == 1;
             }
         }
-        row
+        false
     }
 
     pub fn get_series_by_id(&self, user_db: &UserDb, id: &str) -> Option<SeriesRow> {
-        let row = self.with_packs(|packs| {
-            for handle in packs.values() {
-                if let Ok(Some(row)) = handle
-                    .conn
-                    .query_row(
-                        &format!("SELECT {SERIES_COLS} FROM series WHERE id = ?"),
-                        [id],
-                        row_to_series,
-                    )
-                    .optional()
-                {
-                    return Some(row);
-                }
+        let mut found = None;
+        let sql = format!("SELECT {SERIES_COLS} FROM series WHERE id = ?");
+        for entry in self.snapshot_packs(None) {
+            let conn = entry.lock_conn();
+            if let Ok(Some(row)) = conn
+                .prepare_cached(&sql)
+                .and_then(|mut st| st.query_row([id], row_to_series).optional())
+            {
+                found = Some(row);
+                break;
             }
-            None
-        })?;
-        Some(self.overlay_series_pref(user_db, row))
+        }
+        let row = found?;
+        let pref = user_db.get_user_series_pref(&row.id);
+        Some(overlay_series_pref_from(row, pref.as_ref()))
     }
 
     pub fn get_issues_for_series(&self, user_db: &UserDb, series_id: &str) -> Vec<IssueRow> {
-        let mut rows: Vec<IssueRow> = self.with_packs(|packs| {
-            let mut collected = Vec::new();
-            for handle in packs.values() {
-                let sql = format!("SELECT {ISSUE_COLS} FROM issues WHERE series_id = ?");
-                if let Ok(mut stmt) = handle.conn.prepare(&sql) {
-                    if let Ok(iter) = stmt.query_map([series_id], row_to_issue) {
-                        collected.extend(iter.filter_map(Result::ok));
-                    }
-                }
-                if !collected.is_empty() {
-                    break;
+        let mut rows: Vec<IssueRow> = Vec::new();
+        let sql = format!("SELECT {ISSUE_COLS} FROM issues WHERE series_id = ?");
+        for entry in self.snapshot_packs(None) {
+            let conn = entry.lock_conn();
+            if let Ok(mut stmt) = conn.prepare_cached(&sql) {
+                if let Ok(iter) = stmt.query_map([series_id], row_to_issue) {
+                    rows.extend(iter.filter_map(Result::ok));
                 }
             }
-            collected
-        });
+            if !rows.is_empty() {
+                break;
+            }
+        }
 
         rows.sort_by(|a, b| {
             a.pub_year
@@ -534,22 +715,19 @@ impl CatalogReader {
     }
 
     pub fn get_issue_by_id(&self, user_db: &UserDb, identifier: &str) -> Option<IssueRow> {
-        let mut row = self.with_packs(|packs| {
-            for handle in packs.values() {
-                if let Ok(Some(row)) = handle
-                    .conn
-                    .query_row(
-                        &format!("SELECT {ISSUE_COLS} FROM issues WHERE identifier = ?"),
-                        [identifier],
-                        row_to_issue,
-                    )
-                    .optional()
-                {
-                    return Some(row);
-                }
+        let mut found = None;
+        let sql = format!("SELECT {ISSUE_COLS} FROM issues WHERE identifier = ?");
+        for entry in self.snapshot_packs(None) {
+            let conn = entry.lock_conn();
+            if let Ok(Some(row)) = conn
+                .prepare_cached(&sql)
+                .and_then(|mut st| st.query_row([identifier], row_to_issue).optional())
+            {
+                found = Some(row);
+                break;
             }
-            None
-        })?;
+        }
+        let mut row = found?;
         let overrides = user_db.get_user_issue_overrides_map(&[identifier.to_string()]);
         if let Some(ov) = overrides.get(&row.identifier) {
             apply_issue_override(&mut row, ov);
@@ -565,28 +743,25 @@ impl CatalogReader {
         if identifiers.is_empty() {
             return HashMap::new();
         }
-        let mut map: HashMap<String, IssueRow> = self.with_packs(|packs| {
-            let mut collected = HashMap::new();
-            for handle in packs.values() {
-                for chunk in identifiers.chunks(500) {
-                    let placeholders = vec!["?"; chunk.len()].join(", ");
-                    let sql = format!(
-                        "SELECT {ISSUE_COLS} FROM issues WHERE identifier IN ({placeholders})"
-                    );
-                    let mut stmt = match handle.conn.prepare(&sql) {
-                        Ok(s) => s,
-                        Err(_) => continue,
-                    };
-                    let params: Vec<Value> = chunk.iter().cloned().map(Value::from).collect();
-                    if let Ok(iter) = stmt.query_map(params_from_iter(params), row_to_issue) {
-                        for row in iter.filter_map(Result::ok) {
-                            collected.insert(row.identifier.clone(), row);
-                        }
-                    };
-                }
+        let mut map: HashMap<String, IssueRow> = HashMap::new();
+        for entry in self.snapshot_packs(None) {
+            let conn = entry.lock_conn();
+            for chunk in identifiers.chunks(500) {
+                let placeholders = vec!["?"; chunk.len()].join(", ");
+                let sql =
+                    format!("SELECT {ISSUE_COLS} FROM issues WHERE identifier IN ({placeholders})");
+                let mut stmt = match conn.prepare(&sql) {
+                    Ok(s) => s,
+                    Err(_) => continue,
+                };
+                let params: Vec<Value> = chunk.iter().cloned().map(Value::from).collect();
+                if let Ok(iter) = stmt.query_map(params_from_iter(params), row_to_issue) {
+                    for row in iter.filter_map(Result::ok) {
+                        map.entry(row.identifier.clone()).or_insert(row);
+                    }
+                };
             }
-            collected
-        });
+        }
 
         let idents: Vec<String> = map.keys().cloned().collect();
         let overrides = user_db.get_user_issue_overrides_map(&idents);
@@ -606,30 +781,36 @@ impl CatalogReader {
         if ids.is_empty() {
             return HashMap::new();
         }
-        let rows: Vec<SeriesRow> = self.with_packs(|packs| {
-            let mut collected = Vec::new();
-            for handle in packs.values() {
-                for chunk in ids.chunks(500) {
-                    let placeholders = vec!["?"; chunk.len()].join(", ");
-                    let sql =
-                        format!("SELECT {SERIES_COLS} FROM series WHERE id IN ({placeholders})");
-                    let mut stmt = match handle.conn.prepare(&sql) {
-                        Ok(s) => s,
-                        Err(_) => continue,
-                    };
-                    let params: Vec<Value> = chunk.iter().cloned().map(Value::from).collect();
-                    if let Ok(iter) = stmt.query_map(params_from_iter(params), row_to_series) {
-                        collected.extend(iter.filter_map(Result::ok));
-                    };
-                }
+        let mut rows: Vec<SeriesRow> = Vec::new();
+        let mut seen = HashSet::new();
+        for entry in self.snapshot_packs(None) {
+            let conn = entry.lock_conn();
+            for chunk in ids.chunks(500) {
+                let placeholders = vec!["?"; chunk.len()].join(", ");
+                let sql = format!("SELECT {SERIES_COLS} FROM series WHERE id IN ({placeholders})");
+                let mut stmt = match conn.prepare(&sql) {
+                    Ok(s) => s,
+                    Err(_) => continue,
+                };
+                let params: Vec<Value> = chunk.iter().cloned().map(Value::from).collect();
+                if let Ok(iter) = stmt.query_map(params_from_iter(params), row_to_series) {
+                    for row in iter.filter_map(Result::ok) {
+                        if seen.insert(row.id.clone()) {
+                            rows.push(row);
+                        }
+                    }
+                };
             }
-            collected
-        });
+        }
+
+        let found_ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
+        let prefs_map = user_db.get_user_series_prefs_map(&found_ids);
 
         rows.into_iter()
             .map(|r| {
                 let id = r.id.clone();
-                (id, self.overlay_series_pref(user_db, r))
+                let pref = prefs_map.get(&id);
+                (id, overlay_series_pref_from(r, pref))
             })
             .collect()
     }
@@ -640,82 +821,127 @@ impl CatalogReader {
         query: &str,
         sort: &str,
         filters: &SeriesSearchFilters,
-    ) -> Vec<SeriesRow> {
+        limit: usize,
+        offset: usize,
+    ) -> SeriesSearchPage {
         let trimmed = query.trim();
+        let clamped_limit = limit.clamp(1, 200);
+        let clamped_offset = offset.min(50_000);
+        let fetch_limit = clamped_limit.saturating_add(clamped_offset);
+
         let order_by = match sort {
             "name" => "s.sort_name ASC",
             "year" => "COALESCE(s.first_year, 9999) ASC, s.sort_name ASC",
             "issues" => "s.issue_count DESC, s.sort_name ASC",
             _ => "s.total_downloads DESC, s.issue_count DESC",
         };
-        let limit = if trimmed.is_empty() { 220usize } else { 120usize };
 
-        let mut rows: Vec<SeriesRow> = self.with_packs(|packs| {
-            let mut collected = Vec::new();
-            for (pack_id, handle) in packs {
-                if let Some(ref filter_pack) = filters.pack {
-                    if !filter_pack.is_empty() && filter_pack != pack_id {
-                        continue;
+        let entries = self.snapshot_packs(filters.pack.as_deref());
+        let mut rows: Vec<SeriesRow> = Vec::new();
+        let mut total_count: usize = 0;
+
+        for entry in &entries {
+            let mut where_clauses = vec!["s.issue_count > 0".to_string()];
+            let mut params: Vec<Value> = Vec::new();
+            append_common_series_filters(&mut where_clauses, &mut params, filters, entry);
+            let where_sql = where_clauses.join(" AND ");
+
+            let conn = entry.lock_conn();
+
+            let run_like_fallback = |db: &Connection, p: &[Value]| -> (usize, Vec<SeriesRow>) {
+                let like_val = format!("%{}%", escape_like(trimmed));
+                let count_sql = format!(
+                    "SELECT COUNT(*) FROM series s WHERE {where_sql} AND s.name LIKE ? ESCAPE '\\'"
+                );
+                let mut cp = p.to_vec();
+                cp.push(Value::from(like_val.clone()));
+                let count: usize = db
+                    .prepare(&count_sql)
+                    .and_then(|mut st| st.query_row(params_from_iter(cp), |r| r.get::<_, i64>(0)))
+                    .unwrap_or(0)
+                    .max(0) as usize;
+
+                let sql = format!(
+                    "SELECT {SERIES_COLS_S} FROM series s WHERE {where_sql} AND s.name LIKE ? ESCAPE '\\' ORDER BY {order_by} LIMIT {fetch_limit}"
+                );
+                let mut p2 = p.to_vec();
+                p2.push(Value::from(like_val));
+                let matched = db
+                    .prepare(&sql)
+                    .and_then(|mut st| {
+                        st.query_map(params_from_iter(p2), row_to_series)
+                            .map(|it| it.filter_map(Result::ok).collect())
+                    })
+                    .unwrap_or_default();
+                (count, matched)
+            };
+
+            let (pack_total, pack_rows) = if trimmed.is_empty() {
+                let count_sql = format!("SELECT COUNT(*) FROM series s WHERE {where_sql}");
+                let count: usize = conn
+                    .prepare(&count_sql)
+                    .and_then(|mut st| {
+                        st.query_row(params_from_iter(params.clone()), |r| r.get::<_, i64>(0))
+                    })
+                    .unwrap_or(0)
+                    .max(0) as usize;
+                let sql = format!(
+                    "SELECT {SERIES_COLS_S} FROM series s WHERE {where_sql} ORDER BY {order_by} LIMIT {fetch_limit}"
+                );
+                let matched = conn
+                    .prepare(&sql)
+                    .and_then(|mut st| {
+                        st.query_map(params_from_iter(params), row_to_series)
+                            .map(|it| it.filter_map(Result::ok).collect())
+                    })
+                    .unwrap_or_default();
+                (count, matched)
+            } else if let Some(fts_query) = build_fts_prefix_query(trimmed) {
+                let count_sql = format!(
+                    "SELECT COUNT(*) FROM series s
+                     JOIN series_fts f ON s.rowid = f.rowid
+                     WHERE series_fts MATCH ? AND {where_sql}"
+                );
+                let mut cp = Vec::with_capacity(1 + params.len());
+                cp.push(Value::from(fts_query.clone()));
+                cp.extend(params.clone());
+
+                let sql = format!(
+                    "SELECT {SERIES_COLS_S} FROM series s
+                     JOIN series_fts f ON s.rowid = f.rowid
+                     WHERE series_fts MATCH ? AND {where_sql}
+                     ORDER BY {order_by}
+                     LIMIT {fetch_limit}"
+                );
+                let mut p_fts = Vec::with_capacity(1 + params.len());
+                p_fts.push(Value::from(fts_query));
+                p_fts.extend(params.clone());
+                match conn.prepare(&sql).and_then(|mut st| {
+                    st.query_map(params_from_iter(p_fts), row_to_series)
+                        .map(|it| it.filter_map(Result::ok).collect::<Vec<_>>())
+                }) {
+                    Ok(r) => {
+                        let count: usize = conn
+                            .prepare(&count_sql)
+                            .and_then(|mut st| {
+                                st.query_row(params_from_iter(cp), |r| r.get::<_, i64>(0))
+                            })
+                            .unwrap_or(r.len() as i64)
+                            .max(0) as usize;
+                        (count, r)
+                    }
+                    Err(err) => {
+                        tracing::debug!(error = %err, query = trimmed, "FTS5 series search fallback to LIKE");
+                        run_like_fallback(&conn, &params)
                     }
                 }
+            } else {
+                run_like_fallback(&conn, &params)
+            };
 
-                let mut where_clauses = vec!["s.issue_count > 0".to_string()];
-                let mut params: Vec<Value> = Vec::new();
-                append_common_series_filters(&mut where_clauses, &mut params, filters, handle);
-                let where_sql = where_clauses.join(" AND ");
-
-                let run_like_fallback = |db: &Connection, p: &[Value]| -> Vec<SeriesRow> {
-                    let sql = format!(
-                        "SELECT {SERIES_COLS_S} FROM series s WHERE {where_sql} AND s.name LIKE ? ORDER BY {order_by} LIMIT {limit}"
-                    );
-                    let mut p2 = p.to_vec();
-                    p2.push(Value::from(format!("%{trimmed}%")));
-                    db.prepare(&sql)
-                        .and_then(|mut st| {
-                            st.query_map(params_from_iter(p2), row_to_series)
-                                .map(|it| it.filter_map(Result::ok).collect())
-                        })
-                        .unwrap_or_default()
-                };
-
-                let pack_rows = if trimmed.is_empty() {
-                    let sql = format!(
-                        "SELECT {SERIES_COLS_S} FROM series s WHERE {where_sql} ORDER BY {order_by} LIMIT {limit}"
-                    );
-                    handle
-                        .conn
-                        .prepare(&sql)
-                        .and_then(|mut st| {
-                            st.query_map(params_from_iter(params), row_to_series)
-                                .map(|it| it.filter_map(Result::ok).collect())
-                        })
-                        .unwrap_or_default()
-                } else if let Some(fts_query) = build_fts_prefix_query(trimmed) {
-                    let sql = format!(
-                        "SELECT {SERIES_COLS_S} FROM series s
-                         JOIN series_fts f ON s.rowid = f.rowid
-                         WHERE series_fts MATCH ? AND {where_sql}
-                         ORDER BY {order_by}
-                         LIMIT {limit}"
-                    );
-                    let mut p_fts = Vec::with_capacity(1 + params.len());
-                    p_fts.push(Value::from(fts_query));
-                    p_fts.extend(params.clone());
-                    match handle.conn.prepare(&sql).and_then(|mut st| {
-                        st.query_map(params_from_iter(p_fts), row_to_series)
-                            .map(|it| it.filter_map(Result::ok).collect::<Vec<_>>())
-                    }) {
-                        Ok(r) => r,
-                        Err(_) => run_like_fallback(&handle.conn, &params),
-                    }
-                } else {
-                    run_like_fallback(&handle.conn, &params)
-                };
-
-                collected.extend(pack_rows);
-            }
-            collected
-        });
+            total_count = total_count.saturating_add(pack_total);
+            rows.extend(pack_rows);
+        }
 
         rows.sort_by(|a, b| match sort {
             "name" => a.sort_name.cmp(&b.sort_name),
@@ -736,11 +962,37 @@ impl CatalogReader {
 
         let mut seen_ids = HashSet::with_capacity(rows.len());
         rows.retain(|r| seen_ids.insert(r.id.clone()));
-        rows.truncate(limit);
 
-        rows.into_iter()
-            .map(|r| self.overlay_series_pref(user_db, r))
-            .collect()
+        let dedup_total = if entries.len() <= 1 {
+            total_count
+        } else {
+            total_count.max(rows.len())
+        };
+
+        let page_rows: Vec<SeriesRow> = rows
+            .into_iter()
+            .skip(clamped_offset)
+            .take(clamped_limit)
+            .collect();
+        let has_more = clamped_offset.saturating_add(page_rows.len()) < dedup_total
+            && page_rows.len() == clamped_limit;
+
+        let ids: Vec<String> = page_rows.iter().map(|r| r.id.clone()).collect();
+        let prefs_map = user_db.get_user_series_prefs_map(&ids);
+
+        let series = page_rows
+            .into_iter()
+            .map(|r| {
+                let pref = prefs_map.get(&r.id);
+                overlay_series_pref_from(r, pref)
+            })
+            .collect();
+
+        SeriesSearchPage {
+            series,
+            total_count: dedup_total,
+            has_more,
+        }
     }
 
     pub fn search_issues_local(
@@ -756,68 +1008,61 @@ impl CatalogReader {
             return Vec::new();
         };
         let clamped_limit = limit.clamp(1, 100);
-        let fetch_limit = clamped_limit + offset;
+        let clamped_offset = offset.min(10_000);
+        let fetch_limit = clamped_limit.saturating_add(clamped_offset);
 
-        let mut scored: Vec<(f64, IssueSearchHit)> = self.with_packs(|packs| {
-            let mut collected = Vec::new();
-            for (pack_id, handle) in packs {
-                if let Some(ref filter_pack) = filters.pack {
-                    if !filter_pack.is_empty() && filter_pack != pack_id {
-                        continue;
-                    }
-                }
-
-                let mut where_clauses = vec!["s.issue_count > 0".to_string()];
-                let mut params: Vec<Value> = Vec::new();
-                append_common_series_filters(&mut where_clauses, &mut params, filters, handle);
-                if filters.open_only {
-                    where_clauses.push("i.access_restricted = 0".to_string());
-                }
-                let where_sql = where_clauses.join(" AND ");
-
-                // Weighted BM25 across external-content issues_fts(title, tags, description).
-                let sql = format!(
-                    "SELECT i.identifier, i.series_id, s.name, i.title, i.pub_year, i.pub_month,
-                            i.volume, i.issue_number, i.downloads, i.access_restricted, i.tags,
-                            i.description, bm25(issues_fts, 10.0, 5.0, 2.0) AS rank
-                     FROM issues_fts
-                     JOIN issues i ON i.rowid = issues_fts.rowid
-                     JOIN series s ON s.id = i.series_id
-                     WHERE issues_fts MATCH ? AND {where_sql}
-                     ORDER BY rank ASC, i.downloads DESC
-                     LIMIT {fetch_limit}"
-                );
-                let mut p_fts = Vec::with_capacity(1 + params.len());
-                p_fts.push(Value::from(fts_query.clone()));
-                p_fts.extend(params);
-
-                if let Ok(mut stmt) = handle.conn.prepare(&sql) {
-                    if let Ok(iter) = stmt.query_map(params_from_iter(p_fts), |r| {
-                        Ok((
-                            r.get::<_, f64>(12)?,
-                            IssueSearchHit {
-                                identifier: r.get(0)?,
-                                series_id: r.get(1)?,
-                                series_name: r.get(2)?,
-                                pack_id: pack_id.clone(),
-                                title: r.get(3)?,
-                                pub_year: r.get(4)?,
-                                pub_month: r.get(5)?,
-                                volume: r.get(6)?,
-                                issue_number: r.get(7)?,
-                                downloads: r.get(8)?,
-                                access_restricted: r.get(9)?,
-                                tags: r.get(10)?,
-                                description: r.get(11)?,
-                            },
-                        ))
-                    }) {
-                        collected.extend(iter.filter_map(Result::ok));
-                    }
-                }
+        let mut scored: Vec<(f64, IssueSearchHit)> = Vec::new();
+        for entry in self.snapshot_packs(filters.pack.as_deref()) {
+            let mut where_clauses = vec!["s.issue_count > 0".to_string()];
+            let mut params: Vec<Value> = Vec::new();
+            append_common_series_filters(&mut where_clauses, &mut params, filters, &entry);
+            if filters.open_only {
+                where_clauses.push("i.access_restricted = 0".to_string());
             }
-            collected
-        });
+            let where_sql = where_clauses.join(" AND ");
+
+            // Weighted BM25 across external-content issues_fts(title, tags, description).
+            let sql = format!(
+                "SELECT i.identifier, i.series_id, s.name, i.title, i.pub_year, i.pub_month,
+                        i.volume, i.issue_number, i.downloads, i.access_restricted, i.tags,
+                        i.description, bm25(issues_fts, 10.0, 5.0, 2.0) AS rank
+                 FROM issues_fts
+                 JOIN issues i ON i.rowid = issues_fts.rowid
+                 JOIN series s ON s.id = i.series_id
+                 WHERE issues_fts MATCH ? AND {where_sql}
+                 ORDER BY rank ASC, i.downloads DESC
+                 LIMIT {fetch_limit}"
+            );
+            let mut p_fts = Vec::with_capacity(1 + params.len());
+            p_fts.push(Value::from(fts_query.clone()));
+            p_fts.extend(params);
+
+            let conn = entry.lock_conn();
+            if let Ok(mut stmt) = conn.prepare(&sql) {
+                if let Ok(iter) = stmt.query_map(params_from_iter(p_fts), |r| {
+                    Ok((
+                        r.get::<_, f64>(12)?,
+                        IssueSearchHit {
+                            identifier: r.get(0)?,
+                            series_id: r.get(1)?,
+                            series_name: r.get(2)?,
+                            pack_id: entry.meta.id.clone(),
+                            title: r.get(3)?,
+                            pub_year: r.get(4)?,
+                            pub_month: r.get(5)?,
+                            volume: r.get(6)?,
+                            issue_number: r.get(7)?,
+                            downloads: r.get(8)?,
+                            access_restricted: r.get(9)?,
+                            tags: r.get(10)?,
+                            description: r.get(11)?,
+                        },
+                    ))
+                }) {
+                    scored.extend(iter.filter_map(Result::ok));
+                }
+            };
+        }
 
         scored.sort_by(|a, b| {
             a.0.partial_cmp(&b.0)
@@ -829,7 +1074,7 @@ impl CatalogReader {
         let mut page: Vec<IssueSearchHit> = scored
             .into_iter()
             .filter(|(_, hit)| seen_idents.insert(hit.identifier.clone()))
-            .skip(offset)
+            .skip(clamped_offset)
             .take(clamped_limit)
             .map(|(_, hit)| hit)
             .collect();
@@ -860,54 +1105,59 @@ impl CatalogReader {
 
     pub fn get_available_filters(&self, pack: Option<&str>) -> AvailableFilters {
         let cache_key = pack.unwrap_or("").trim().to_string();
-        if let Some(cached) = self.available_filters_cache.lock().unwrap().get(&cache_key) {
+        if let Some(cached) = lock_filters(&self.available_filters_cache).get(&cache_key) {
             return cached.clone();
         }
 
-        let filters = self.with_packs(|packs| {
-            let mut categories: Vec<String> = Vec::new();
-            let mut seen_cats: HashSet<String> = HashSet::new();
-            let mut tag_freq: HashMap<String, usize> = HashMap::new();
-            let mut country_freq: HashMap<String, usize> = HashMap::new();
-            let mut language_freq: HashMap<String, usize> = HashMap::new();
-            let mut publisher_freq: HashMap<String, usize> = HashMap::new();
+        let entries = self.snapshot_packs(if cache_key.is_empty() {
+            None
+        } else {
+            Some(cache_key.as_str())
+        });
 
-            for (pack_id, handle) in packs {
-                if !cache_key.is_empty() && cache_key != *pack_id {
-                    continue;
-                }
-                for cat in &handle.meta.categories {
-                    if seen_cats.insert(cat.clone()) {
-                        categories.push(cat.clone());
-                    }
-                }
+        let mut categories: Vec<String> = Vec::new();
+        let mut seen_cats: HashSet<String> = HashSet::new();
+        let mut tag_freq: HashMap<String, usize> = HashMap::new();
+        let mut country_freq: HashMap<String, usize> = HashMap::new();
+        let mut language_freq: HashMap<String, usize> = HashMap::new();
+        let mut publisher_freq: HashMap<String, usize> = HashMap::new();
 
-                let count_col = |col: &str, freq: &mut HashMap<String, usize>| {
-                    let sql = format!(
-                        "SELECT {col} FROM series WHERE {col} IS NOT NULL AND {col} != '' AND issue_count > 0"
-                    );
-                    if let Ok(mut stmt) = handle.conn.prepare(&sql) {
-                        if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
-                            for val in rows.flatten() {
-                                for part in val.split(',') {
-                                    let clean = part.trim();
-                                    if clean.chars().count() >= 2 {
-                                        *freq.entry(clean.to_string()).or_insert(0) += 1;
-                                    }
+        for entry in &entries {
+            for cat in &entry.meta.categories {
+                if seen_cats.insert(cat.clone()) {
+                    categories.push(cat.clone());
+                }
+            }
+            let conn = entry.lock_conn();
+            // Single pass over series for country/publisher/language instead of 4 separate scans.
+            if let Ok(mut stmt) = conn.prepare_cached(
+                "SELECT country, publisher, language FROM series WHERE issue_count > 0",
+            ) {
+                if let Ok(rows) = stmt.query_map([], |r| {
+                    Ok((
+                        r.get::<_, Option<String>>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                    ))
+                }) {
+                    for (country, publisher, language) in rows.flatten() {
+                        if let Some(val) = country {
+                            for part in val.split(',') {
+                                let clean = part.trim();
+                                if clean.chars().count() >= 2 {
+                                    *country_freq.entry(clean.to_string()).or_insert(0) += 1;
                                 }
                             }
                         }
-                    }
-                };
-                count_col("country", &mut country_freq);
-                count_col("publisher", &mut publisher_freq);
-                count_col("tags", &mut tag_freq);
-
-                if let Ok(mut stmt) = handle.conn.prepare(
-                    "SELECT language FROM series WHERE language IS NOT NULL AND language != '' AND issue_count > 0",
-                ) {
-                    if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
-                        for val in rows.flatten() {
+                        if let Some(val) = publisher {
+                            for part in val.split(',') {
+                                let clean = part.trim();
+                                if clean.chars().count() >= 2 {
+                                    *publisher_freq.entry(clean.to_string()).or_insert(0) += 1;
+                                }
+                            }
+                        }
+                        if let Some(val) = language {
                             let mut seen = HashSet::new();
                             for part in val.split(',') {
                                 if let Some(norm) = normalize_language(Some(part)) {
@@ -921,25 +1171,35 @@ impl CatalogReader {
                 }
             }
 
-            let top_n = |freq: HashMap<String, usize>, limit: usize| -> Vec<String> {
-                let mut entries: Vec<(String, usize)> = freq.into_iter().collect();
-                entries.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-                entries.into_iter().take(limit).map(|e| e.0).collect()
+            // Use indexed series_tags join table for top tags.
+            if let Ok(mut stmt) = conn.prepare_cached(
+                "SELECT tag, COUNT(*) AS c FROM series_tags WHERE LENGTH(tag) >= 2 GROUP BY tag ORDER BY c DESC LIMIT 80",
+            ) {
+                if let Ok(rows) = stmt.query_map([], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, usize>(1)?))
+                }) {
+                    for (tag, cnt) in rows.flatten() {
+                        *tag_freq.entry(tag).or_insert(0) += cnt;
+                    }
+                }
             };
+        }
 
-            AvailableFilters {
-                categories,
-                tags: top_n(tag_freq, 60),
-                countries: top_n(country_freq, 30),
-                languages: top_n(language_freq, 30),
-                publishers: top_n(publisher_freq, 30),
-            }
-        });
+        let top_n = |freq: HashMap<String, usize>, limit: usize| -> Vec<String> {
+            let mut entries: Vec<(String, usize)> = freq.into_iter().collect();
+            entries.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            entries.into_iter().take(limit).map(|e| e.0).collect()
+        };
 
-        self.available_filters_cache
-            .lock()
-            .unwrap()
-            .insert(cache_key, filters.clone());
+        let filters = AvailableFilters {
+            categories,
+            tags: top_n(tag_freq, 60),
+            countries: top_n(country_freq, 30),
+            languages: top_n(language_freq, 30),
+            publishers: top_n(publisher_freq, 30),
+        };
+
+        lock_filters(&self.available_filters_cache).insert(cache_key, filters.clone());
         filters
     }
 
@@ -955,28 +1215,27 @@ impl CatalogReader {
             .iter()
             .map(|f| Value::from(f.id.to_string()))
             .collect();
-        self.with_packs(|packs| {
-            let mut map = HashMap::with_capacity(FEATURED_MAGAZINES.len());
-            for handle in packs.values() {
-                if let Ok(mut stmt) = handle.conn.prepare(&sql) {
-                    if let Ok(rows) = stmt.query_map(params_from_iter(params.clone()), |r| {
-                        Ok((
-                            r.get::<_, String>(0)?,
-                            r.get::<_, i64>(1)?,
-                            r.get::<_, Option<String>>(2)?,
-                        ))
-                    }) {
-                        for (id, issue_count, cover_identifier) in rows.flatten() {
-                            map.entry(id).or_insert(FeaturedEntry {
-                                issue_count,
-                                cover_identifier,
-                            });
-                        }
+        let mut map = HashMap::with_capacity(FEATURED_MAGAZINES.len());
+        for entry in self.snapshot_packs(None) {
+            let conn = entry.lock_conn();
+            if let Ok(mut stmt) = conn.prepare_cached(&sql) {
+                if let Ok(rows) = stmt.query_map(params_from_iter(params.clone()), |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                    ))
+                }) {
+                    for (id, issue_count, cover_identifier) in rows.flatten() {
+                        map.entry(id).or_insert(FeaturedEntry {
+                            issue_count,
+                            cover_identifier,
+                        });
                     }
                 }
-            }
-            map
-        })
+            };
+        }
+        map
     }
 }
 
@@ -1043,26 +1302,37 @@ fn row_to_issue(r: &rusqlite::Row<'_>) -> rusqlite::Result<IssueRow> {
 }
 
 fn apply_issue_override(r: &mut IssueRow, ov: &UserIssueOverrideRow) {
+    let mut overridden = false;
     if ov.pub_year.is_some() {
         r.pub_year = ov.pub_year;
+        overridden = true;
     }
     if ov.pub_month.is_some() {
         r.pub_month = ov.pub_month;
+        overridden = true;
     }
     if ov.pub_month_end.is_some() {
         r.pub_month_end = ov.pub_month_end;
+        overridden = true;
     }
     if ov.volume.is_some() {
         r.volume = ov.volume;
+        overridden = true;
     }
     if ov.issue_number.is_some() {
         r.issue_number = ov.issue_number;
+        overridden = true;
     }
     if ov.is_special.is_some() {
         r.is_special = ov.is_special.unwrap_or(0);
+        overridden = true;
     }
     if ov.special_label.is_some() {
         r.special_label = ov.special_label.clone();
+        overridden = true;
+    }
+    if overridden {
+        r.user_override = 1;
     }
 }
 
@@ -1070,7 +1340,12 @@ fn apply_issue_override(r: &mut IssueRow, ov: &UserIssueOverrideRow) {
 mod tests {
     use super::*;
 
-    fn create_test_pack(path: &std::path::Path, pack_id: &str, series_rows: &[(&str, &str, i64)], issue_rows: &[(&str, &str, &str)]) {
+    fn create_test_pack(
+        path: &Path,
+        pack_id: &str,
+        series_rows: &[(&str, &str, i64, &str, &str)],
+        issue_rows: &[(&str, &str, &str)],
+    ) {
         let conn = Connection::open(path).unwrap();
         conn.execute_batch(archive_core::schema::CATALOG_PACK_TABLES_SQL)
             .unwrap();
@@ -1085,13 +1360,27 @@ mod tests {
         )
         .unwrap();
 
-        for (id, name, count) in series_rows {
+        for (id, name, count, cats, tags) in series_rows {
             conn.execute(
-                "INSERT INTO series (id, name, sort_name, issue_count, total_downloads, open_issue_count, updated_at)
-                 VALUES (?, ?, ?, ?, 100, ?, 0)",
-                rusqlite::params![id, name, name.to_lowercase(), count, count],
+                "INSERT INTO series (id, name, sort_name, categories, tags, issue_count, total_downloads, open_issue_count, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, 100, ?, 0)",
+                rusqlite::params![id, name, name.to_lowercase(), cats, tags, count, count],
             )
             .unwrap();
+            for cat in archive_core::schema::split_csv_terms(Some(cats), false) {
+                conn.execute(
+                    "INSERT OR IGNORE INTO series_categories (series_id, category) VALUES (?, ?)",
+                    rusqlite::params![id, cat],
+                )
+                .unwrap();
+            }
+            for tag in archive_core::schema::split_csv_terms(Some(tags), true) {
+                conn.execute(
+                    "INSERT OR IGNORE INTO series_tags (series_id, tag) VALUES (?, ?)",
+                    rusqlite::params![id, tag],
+                )
+                .unwrap();
+            }
         }
         for (ident, series_id, title) in issue_rows {
             conn.execute(
@@ -1121,29 +1410,149 @@ mod tests {
         create_test_pack(
             &paths.data_dir.join("catalog-computers.db"),
             "computers",
-            &[("apple-ug", "Apple User Group", 12), ("byte", "BYTE", 200)],
+            &[
+                (
+                    "apple-ug",
+                    "Apple User Group",
+                    12,
+                    "Computing",
+                    "apple,computers",
+                ),
+                (
+                    "byte",
+                    "BYTE",
+                    200,
+                    "Computers & Tech",
+                    "computers,hardware",
+                ),
+            ],
             &[("apple-ug-1", "apple-ug", "Apple User Group Issue 1")],
         );
         create_test_pack(
             &paths.data_dir.join("catalog-newsletters.db"),
             "newsletters",
-            &[("apple-ug", "Apple User Group", 12), ("club-news", "Club News", 8)],
+            &[
+                (
+                    "apple-ug",
+                    "Apple User Group",
+                    12,
+                    "Computing",
+                    "apple,computers",
+                ),
+                ("club-news", "Club News", 8, "Newsletters", "club"),
+            ],
             &[("apple-ug-1", "apple-ug", "Apple User Group Issue 1")],
         );
 
         let reader = CatalogReader::new(paths.clone());
         let user_db = UserDb::open(&paths).unwrap();
 
-        let series = reader.search_series_local(&user_db, "", "name", &SeriesSearchFilters::default());
-        let ids: Vec<&str> = series.iter().map(|s| s.id.as_str()).collect();
+        let page = reader.search_series_local(
+            &user_db,
+            "",
+            "name",
+            &SeriesSearchFilters::default(),
+            50,
+            0,
+        );
+        let ids: Vec<&str> = page.series.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(ids, vec!["apple-ug", "byte", "club-news"]);
 
-        let hits = reader.search_issues_local(&user_db, "apple", &SeriesSearchFilters::default(), 20, 0);
+        // Exact category filter via series_categories join table.
+        let cat_page = reader.search_series_local(
+            &user_db,
+            "",
+            "name",
+            &SeriesSearchFilters {
+                category: Some("Computers & Tech".to_string()),
+                ..Default::default()
+            },
+            50,
+            0,
+        );
+        assert_eq!(cat_page.series.len(), 1);
+        assert_eq!(cat_page.series[0].id, "byte");
+
+        // FTS5 operator words (NOT, AND, OR, NEAR) must not trigger syntax errors.
+        let op_page = reader.search_series_local(
+            &user_db,
+            "NOT OR AND",
+            "popular",
+            &SeriesSearchFilters::default(),
+            50,
+            0,
+        );
+        assert!(op_page.series.is_empty());
+
+        let hits =
+            reader.search_issues_local(&user_db, "apple", &SeriesSearchFilters::default(), 20, 0);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].identifier, "apple-ug-1");
+
+        // CatalogInfo deduplicates overlapping counts across packs.
+        let info = reader.get_catalog_info();
+        assert_eq!(info.series_count, 3);
+        assert_eq!(info.issue_count, 1);
 
         drop(reader);
         drop(user_db);
         let _ = fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn wiki_unlink_clears_catalog_wiki_fields() {
+        let mut row = SeriesRow {
+            id: "byte".to_string(),
+            name: "BYTE".to_string(),
+            sort_name: "byte".to_string(),
+            ia_collection: None,
+            description: None,
+            cover_identifier: None,
+            issue_count: 10,
+            first_year: Some(1975),
+            last_year: Some(1998),
+            cadence: "monthly".to_string(),
+            timeline_mode: "calendar".to_string(),
+            wiki_title: Some("Byte (magazine)".to_string()),
+            wiki_summary: Some("Classic computer magazine".to_string()),
+            wiki_url: Some("https://en.wikipedia.org/wiki/Byte_(magazine)".to_string()),
+            wiki_thumbnail: Some("https://upload.wikimedia.org/byte.jpg".to_string()),
+            wiki_wikidata_id: Some("Q1234".to_string()),
+            wiki_facts_json: Some("{}".to_string()),
+            wiki_status: "matched".to_string(),
+            wiki_fetched_at: None,
+            content_type: Some("magazines".to_string()),
+            categories: Some("Computers & Tech".to_string()),
+            tags: None,
+            country: Some("United States".to_string()),
+            language: Some("English".to_string()),
+            publisher: None,
+            total_downloads: 1000,
+            open_issue_count: 10,
+            updated_at: 0,
+        };
+        let pref = UserSeriesPrefRow {
+            series_id: "byte".to_string(),
+            name: None,
+            cadence: None,
+            timeline_mode: None,
+            wiki_title: None,
+            wiki_summary: None,
+            wiki_url: None,
+            wiki_thumbnail: None,
+            wiki_wikidata_id: None,
+            wiki_facts_json: None,
+            wiki_status: Some("unlinked".to_string()),
+            country: None,
+            language: None,
+        };
+        row = overlay_series_pref_from(row, Some(&pref));
+        assert_eq!(row.wiki_status, "unlinked");
+        assert!(row.wiki_title.is_none());
+        assert!(row.wiki_summary.is_none());
+        assert!(row.wiki_url.is_none());
+        assert!(row.wiki_thumbnail.is_none());
+        assert!(row.wiki_wikidata_id.is_none());
+        assert!(row.wiki_facts_json.is_none());
     }
 }

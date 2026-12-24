@@ -6,12 +6,22 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
-const USER_AGENT: &str = concat!("ArchiveReader/", env!("CARGO_PKG_VERSION"), " (https://github.com/ouroborosity/ArchiveReader; magazine rack reader)");
+const USER_AGENT: &str = archive_core::USER_AGENT;
 
 static MAGAZINE_QIDS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
     HashSet::from([
-        "Q41298", "Q1002697", "Q11032", "Q1092563", "Q5633421", "Q737498", "Q1700470",
-        "Q1631107", "Q49850", "Q13420675", "Q1110794", "Q1153191",
+        "Q41298",
+        "Q1002697",
+        "Q11032",
+        "Q1092563",
+        "Q5633421",
+        "Q737498",
+        "Q1700470",
+        "Q1631107",
+        "Q49850",
+        "Q13420675",
+        "Q1110794",
+        "Q1153191",
     ])
 });
 static TIME_YEAR_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[+-]?(\d{4})").unwrap());
@@ -39,7 +49,6 @@ pub struct MagazineGuideContext {
     pub issue_count: i64,
     pub first_year: Option<i64>,
     pub last_year: Option<i64>,
-    pub cadence: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -107,11 +116,7 @@ async fn fetch_wiki_summary(
 }
 
 fn is_likely_magazine_summary(summary: &WikiSummaryResponse) -> bool {
-    let desc = summary
-        .description
-        .as_deref()
-        .unwrap_or("")
-        .to_lowercase();
+    let desc = summary.description.as_deref().unwrap_or("").to_lowercase();
     let extract_prefix: String = summary
         .extract
         .as_deref()
@@ -153,7 +158,9 @@ async fn extract_facts_from_wikidata_entity(
     };
 
     let get_time_year = |prop: &str| -> Option<String> {
-        let list = claims.and_then(|c| c.get(prop)).and_then(|v| v.as_array())?;
+        let list = claims
+            .and_then(|c| c.get(prop))
+            .and_then(|v| v.as_array())?;
         for c in list {
             if let Some(t) = c
                 .get("mainsnak")
@@ -171,7 +178,9 @@ async fn extract_facts_from_wikidata_entity(
     };
 
     let get_string = |prop: &str| -> Option<String> {
-        let list = claims.and_then(|c| c.get(prop)).and_then(|v| v.as_array())?;
+        let list = claims
+            .and_then(|c| c.get(prop))
+            .and_then(|v| v.as_array())?;
         for c in list {
             if let Some(s) = c
                 .get("mainsnak")
@@ -281,10 +290,7 @@ async fn fetch_wikidata_facts(client: &Client, qid: &str) -> (bool, WikiFacts) {
     extract_facts_from_wikidata_entity(client, entity).await
 }
 
-pub async fn search_wikipedia_candidates(
-    client: &Client,
-    query: &str,
-) -> Vec<WikiSearchCandidate> {
+pub async fn search_wikipedia_candidates(client: &Client, query: &str) -> Vec<WikiSearchCandidate> {
     let url = format!(
         "https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={}&srlimit=6&format=json",
         urlencoding::encode(query)
@@ -364,7 +370,11 @@ async fn try_wikidata_multilingual(client: &Client, series_name: &str) -> Option
         .and_then(|s| s.as_array())
         .map(|arr| {
             arr.iter()
-                .filter_map(|x| x.get("id").and_then(|id| id.as_str()).map(ToString::to_string))
+                .filter_map(|x| {
+                    x.get("id")
+                        .and_then(|id| id.as_str())
+                        .map(ToString::to_string)
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -383,7 +393,6 @@ async fn try_wikidata_multilingual(client: &Client, series_name: &str) -> Option
         let Some(ent) = entities.get(&qid) else {
             continue;
         };
-        let (is_periodical, mut facts) = extract_facts_from_wikidata_entity(client, ent).await;
         let en_desc = ent
             .get("descriptions")
             .and_then(|d| d.get("en"))
@@ -391,8 +400,22 @@ async fn try_wikidata_multilingual(client: &Client, series_name: &str) -> Option
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_lowercase();
-
-        let looks_like_periodical = is_periodical
+        let has_periodical_p31 = ent
+            .get("claims")
+            .and_then(|c| c.get("P31"))
+            .and_then(|p| p.as_array())
+            .is_some_and(|arr| {
+                arr.iter().any(|claim| {
+                    claim
+                        .get("mainsnak")
+                        .and_then(|m| m.get("datavalue"))
+                        .and_then(|d| d.get("value"))
+                        .and_then(|v| v.get("id"))
+                        .and_then(|id| id.as_str())
+                        .is_some_and(|id| MAGAZINE_QIDS.contains(id))
+                })
+            });
+        let looks_like_periodical = has_periodical_p31
             || en_desc.contains("magazine")
             || en_desc.contains("newspaper")
             || en_desc.contains("periodical")
@@ -401,6 +424,7 @@ async fn try_wikidata_multilingual(client: &Client, series_name: &str) -> Option
         if !looks_like_periodical {
             continue;
         }
+        let (_is_periodical, mut facts) = extract_facts_from_wikidata_entity(client, ent).await;
 
         let sitelinks = ent.get("sitelinks");
         for lang in ["en", "es", "fr", "it", "de", "pt", "nl", "ja"] {
@@ -438,13 +462,11 @@ async fn try_wikidata_multilingual(client: &Client, series_name: &str) -> Option
         let label = ent
             .get("labels")
             .and_then(|l| {
-                l.get("en")
-                    .and_then(|v| v.get("value"))
-                    .or_else(|| {
-                        l.as_object()
-                            .and_then(|m| m.values().next())
-                            .and_then(|v| v.get("value"))
-                    })
+                l.get("en").and_then(|v| v.get("value")).or_else(|| {
+                    l.as_object()
+                        .and_then(|m| m.values().next())
+                        .and_then(|v| v.get("value"))
+                })
             })
             .and_then(|v| v.as_str())
             .unwrap_or(series_name)
@@ -452,13 +474,11 @@ async fn try_wikidata_multilingual(client: &Client, series_name: &str) -> Option
         let desc = ent
             .get("descriptions")
             .and_then(|d| {
-                d.get("en")
-                    .and_then(|v| v.get("value"))
-                    .or_else(|| {
-                        d.as_object()
-                            .and_then(|m| m.values().next())
-                            .and_then(|v| v.get("value"))
-                    })
+                d.get("en").and_then(|v| v.get("value")).or_else(|| {
+                    d.as_object()
+                        .and_then(|m| m.values().next())
+                        .and_then(|v| v.get("value"))
+                })
             })
             .and_then(|v| v.as_str())
             .map(ToString::to_string);
@@ -517,7 +537,10 @@ async fn fetch_archive_or_synthesized_guide(
             if let Some(m) = meta.get("metadata") {
                 if let Some(raw_desc) = as_str_array(m.get("description")).into_iter().next() {
                     let stripped = HTML_TAG_RE.replace_all(&raw_desc, " ");
-                    ia_desc = MULTI_SPACE_RE.replace_all(&stripped, " ").trim().to_string();
+                    ia_desc = MULTI_SPACE_RE
+                        .replace_all(&stripped, " ")
+                        .trim()
+                        .to_string();
                 }
                 publishers = as_str_array(m.get("publisher"))
                     .into_iter()

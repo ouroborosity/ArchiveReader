@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tokio::sync::Mutex;
 use url::Url;
 
@@ -18,21 +18,64 @@ pub const DEFAULT_CATALOG_MANIFEST_URL: &str =
     "https://github.com/ouroborosity/ArchiveReader/releases/download/catalog-latest/catalog-manifest.json";
 
 fn default_schema_version() -> u32 {
-    2
+    archive_core::CATALOG_SCHEMA_VERSION
 }
 
-fn validate_manifest(remote: &RemoteCatalogManifest) -> Result<(), String> {
+fn validate_manifest(remote: &RemoteCatalogManifest) -> Result<(), UpdaterError> {
     if remote.schema_version > archive_core::CATALOG_SCHEMA_VERSION {
-        return Err(format!(
+        return Err(UpdaterError::Upstream(format!(
             "This catalog snapshot requires a newer version of ArchiveReader (schema v{}, supported v{}). Please update ArchiveReader from GitHub Releases.",
             remote.schema_version,
             archive_core::CATALOG_SCHEMA_VERSION
-        ));
+        )));
     }
     for pack in &remote.packs {
-        validate_pack_id(&pack.id)?;
+        validate_pack_id(&pack.id).map_err(UpdaterError::InvalidPackId)?;
     }
     Ok(())
+}
+
+#[derive(Debug, Clone)]
+pub enum UpdaterError {
+    InvalidPackId(String),
+    NotFound(String),
+    Io(String),
+    Upstream(String),
+}
+
+impl UpdaterError {
+    pub fn message(&self) -> &str {
+        match self {
+            UpdaterError::InvalidPackId(s)
+            | UpdaterError::NotFound(s)
+            | UpdaterError::Io(s)
+            | UpdaterError::Upstream(s) => s,
+        }
+    }
+}
+
+impl std::fmt::Display for UpdaterError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+struct TempFileGuard {
+    paths: Vec<PathBuf>,
+}
+
+impl TempFileGuard {
+    fn new(paths: Vec<PathBuf>) -> Self {
+        Self { paths }
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        for p in &self.paths {
+            let _ = fs::remove_file(p);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -114,6 +157,12 @@ pub struct CatalogUpdater {
     update_lock: Mutex<()>,
 }
 
+fn local_manifests_allowed() -> bool {
+    cfg!(test)
+        || std::env::var("ARCHIVEREADER_ALLOW_LOCAL_MANIFEST")
+            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+}
+
 impl CatalogUpdater {
     pub fn new() -> Self {
         Self {
@@ -139,33 +188,54 @@ impl CatalogUpdater {
         &self,
         client: &Client,
         source: &str,
-    ) -> Result<RemoteCatalogManifest, String> {
+    ) -> Result<RemoteCatalogManifest, UpdaterError> {
         if is_http_url(source) {
             let res = fetch_with_retry(
                 client,
                 source,
-                |c, u| c.get(u).header("Accept", "application/json"),
+                |c, u| {
+                    c.get(u)
+                        .header("Accept", "application/json")
+                        .header("User-Agent", archive_core::USER_AGENT)
+                },
                 RetryOptions {
                     timeout_ms: Some(15_000),
                     ..Default::default()
                 },
             )
-            .await?;
+            .await
+            .map_err(UpdaterError::Upstream)?;
             if !res.status().is_success() {
-                return Err(format!("Manifest HTTP {}", res.status()));
+                return Err(UpdaterError::Upstream(format!(
+                    "Manifest HTTP {}",
+                    res.status()
+                )));
             }
             return res
                 .json::<RemoteCatalogManifest>()
                 .await
-                .map_err(|e| e.to_string());
+                .map_err(|e| UpdaterError::Upstream(e.to_string()));
         }
 
-        let path = Path::new(source);
-        if !path.exists() {
-            return Err(format!("Local manifest not found at {source}"));
+        if !local_manifests_allowed() {
+            return Err(UpdaterError::InvalidPackId(
+                "Manifest URL must use http:// or https://".to_string(),
+            ));
         }
-        let raw = fs::read_to_string(path).map_err(|e| e.to_string())?;
-        serde_json::from_str(&raw).map_err(|e| e.to_string())
+
+        let source_owned = source.to_string();
+        tokio::task::spawn_blocking(move || {
+            let path = Path::new(&source_owned);
+            if !path.exists() {
+                return Err(UpdaterError::NotFound(format!(
+                    "Local manifest not found at {source_owned}"
+                )));
+            }
+            let raw = fs::read_to_string(path).map_err(|e| UpdaterError::Io(e.to_string()))?;
+            serde_json::from_str(&raw).map_err(|e| UpdaterError::Upstream(e.to_string()))
+        })
+        .await
+        .map_err(|e| UpdaterError::Io(e.to_string()))?
     }
 
     pub async fn fetch_remote_manifest(
@@ -173,7 +243,7 @@ impl CatalogUpdater {
         client: &Client,
         user_db: &UserDb,
         override_url: Option<&str>,
-    ) -> Result<(String, RemoteCatalogManifest), String> {
+    ) -> Result<(String, RemoteCatalogManifest), UpdaterError> {
         let manifest_url = override_url
             .map(|s| s.trim())
             .filter(|s| !s.is_empty())
@@ -191,7 +261,7 @@ impl CatalogUpdater {
         user_db: &UserDb,
         catalog: &CatalogReader,
         override_url: Option<&str>,
-    ) -> Result<CheckUpdateResult, String> {
+    ) -> Result<CheckUpdateResult, UpdaterError> {
         let (manifest_url, remote) = self
             .fetch_remote_manifest(client, user_db, override_url)
             .await?;
@@ -221,8 +291,8 @@ impl CatalogUpdater {
             .collect();
 
         let current = catalog.get_catalog_info();
-        let update_available = !current.available
-            || pack_statuses.iter().any(|p| p.update_available);
+        let update_available =
+            !current.available || pack_statuses.iter().any(|p| p.update_available);
 
         Ok(CheckUpdateResult {
             manifest_url,
@@ -240,9 +310,11 @@ impl CatalogUpdater {
         paths: &AppPaths,
         manifest_url: &str,
         entry: &RemotePackManifestEntry,
-    ) -> Result<InstallPackResult, String> {
-        validate_pack_id(&entry.id)?;
-        let target_db_path = paths.pack_db_path(&entry.id)?;
+    ) -> Result<InstallPackResult, UpdaterError> {
+        validate_pack_id(&entry.id).map_err(UpdaterError::InvalidPackId)?;
+        let target_db_path = paths
+            .pack_db_path(&entry.id)
+            .map_err(UpdaterError::InvalidPackId)?;
 
         let gz_source = if is_http_url(&entry.url) {
             entry.url.clone()
@@ -250,133 +322,190 @@ impl CatalogUpdater {
             Url::parse(manifest_url)
                 .and_then(|base| base.join(&entry.url))
                 .map(|u| u.to_string())
-                .map_err(|e| e.to_string())?
-        } else {
+                .map_err(|e| UpdaterError::Upstream(e.to_string()))?
+        } else if local_manifests_allowed() {
             let parent = Path::new(manifest_url)
                 .parent()
-                .unwrap_or_else(|| Path::new("."));
-            parent.join(&entry.url).to_string_lossy().to_string()
+                .unwrap_or_else(|| Path::new("."))
+                .canonicalize()
+                .map_err(|e| UpdaterError::Io(e.to_string()))?;
+            let joined = parent
+                .join(&entry.url)
+                .canonicalize()
+                .map_err(|e| UpdaterError::Io(e.to_string()))?;
+            if !joined.starts_with(&parent) {
+                return Err(UpdaterError::InvalidPackId(
+                    "Pack path escapes manifest directory".to_string(),
+                ));
+            }
+            joined.to_string_lossy().to_string()
+        } else {
+            return Err(UpdaterError::InvalidPackId(
+                "Pack URL must use http:// or https://".to_string(),
+            ));
         };
 
         let tmp_gz_path = target_db_path.with_extension("db.gz.tmp");
         let tmp_db_path = target_db_path.with_extension("db.tmp");
+        let _cleanup = TempFileGuard::new(vec![tmp_gz_path.clone(), tmp_db_path.clone()]);
 
-        let result = async {
-            if is_http_url(&gz_source) {
-                let res = fetch_with_retry(
-                    client,
-                    &gz_source,
-                    |c, u| c.get(u).header("Accept-Encoding", "identity"),
-                    RetryOptions {
-                        timeout_ms: Some(180_000),
-                        ..Default::default()
-                    },
-                )
-                .await?;
-                if !res.status().is_success() {
-                    return Err(format!("Pack '{}' download HTTP {}", entry.id, res.status()));
-                }
-                let mut stream = res;
-                let mut out = File::create(&tmp_gz_path).map_err(|e| e.to_string())?;
-                while let Some(chunk) = stream.chunk().await.map_err(|e| e.to_string())? {
-                    out.write_all(&chunk).map_err(|e| e.to_string())?;
-                }
-                out.flush().map_err(|e| e.to_string())?;
-            } else {
-                fs::copy(&gz_source, &tmp_gz_path).map_err(|e| e.to_string())?;
+        if is_http_url(&gz_source) {
+            let res = fetch_with_retry(
+                client,
+                &gz_source,
+                |c, u| {
+                    c.get(u)
+                        .header("Accept-Encoding", "identity")
+                        .header("User-Agent", archive_core::USER_AGENT)
+                },
+                RetryOptions {
+                    timeout_ms: Some(180_000),
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(UpdaterError::Upstream)?;
+            if !res.status().is_success() {
+                return Err(UpdaterError::Upstream(format!(
+                    "Pack '{}' download HTTP {}",
+                    entry.id,
+                    res.status()
+                )));
             }
-
-            if entry.sha256.trim().is_empty() {
-                return Err(format!(
-                    "Manifest entry for pack '{}' is missing a SHA-256 checksum",
-                    entry.id
-                ));
-            }
+            let tmp_gz_writer = tmp_gz_path.clone();
+            let mut stream = res;
+            let mut file = tokio::task::spawn_blocking(move || File::create(&tmp_gz_writer))
+                .await
+                .map_err(|e| UpdaterError::Io(e.to_string()))?
+                .map_err(|e| UpdaterError::Io(e.to_string()))?;
+            while let Some(chunk) = stream
+                .chunk()
+                .await
+                .map_err(|e| UpdaterError::Upstream(e.to_string()))?
             {
-                let mut hasher = Sha256::new();
-                let mut f = File::open(&tmp_gz_path).map_err(|e| e.to_string())?;
-                let mut buf = [0u8; 64 * 1024];
-                loop {
-                    let n = f.read(&mut buf).map_err(|e| e.to_string())?;
-                    if n == 0 {
-                        break;
-                    }
-                    hasher.update(&buf[..n]);
+                let chunk_vec = chunk.to_vec();
+                file = tokio::task::spawn_blocking(move || -> Result<File, String> {
+                    file.write_all(&chunk_vec).map_err(|e| e.to_string())?;
+                    Ok(file)
+                })
+                .await
+                .map_err(|e| UpdaterError::Io(e.to_string()))?
+                .map_err(UpdaterError::Io)?;
+            }
+            tokio::task::spawn_blocking(move || file.flush())
+                .await
+                .map_err(|e| UpdaterError::Io(e.to_string()))?
+                .map_err(|e| UpdaterError::Io(e.to_string()))?;
+        } else {
+            let src = gz_source.clone();
+            let dst = tmp_gz_path.clone();
+            tokio::task::spawn_blocking(move || fs::copy(&src, &dst))
+                .await
+                .map_err(|e| UpdaterError::Io(e.to_string()))?
+                .map_err(|e| UpdaterError::Io(e.to_string()))?;
+        }
+
+        let expected_sha = entry.sha256.trim().to_string();
+        if expected_sha.is_empty() {
+            return Err(UpdaterError::Upstream(format!(
+                "Manifest entry for pack '{}' is missing a SHA-256 checksum",
+                entry.id
+            )));
+        }
+
+        let pack_id = entry.id.clone();
+        let tmp_gz_verify = tmp_gz_path.clone();
+        let tmp_db_verify = tmp_db_path.clone();
+        tokio::task::spawn_blocking(move || -> Result<(), UpdaterError> {
+            let mut hasher = Sha256::new();
+            let mut f = File::open(&tmp_gz_verify).map_err(|e| UpdaterError::Io(e.to_string()))?;
+            let mut buf = [0u8; 64 * 1024];
+            loop {
+                let n = f
+                    .read(&mut buf)
+                    .map_err(|e| UpdaterError::Io(e.to_string()))?;
+                if n == 0 {
+                    break;
                 }
-                let actual = hex::encode(hasher.finalize());
-                if !actual.eq_ignore_ascii_case(entry.sha256.trim()) {
-                    return Err(format!("Pack '{}' SHA-256 checksum mismatch", entry.id));
-                }
+                hasher.update(&buf[..n]);
+            }
+            let actual = hex::encode(hasher.finalize());
+            if !actual.eq_ignore_ascii_case(&expected_sha) {
+                return Err(UpdaterError::Upstream(format!(
+                    "Pack '{pack_id}' SHA-256 checksum mismatch"
+                )));
             }
 
-            {
-                let src = File::open(&tmp_gz_path).map_err(|e| e.to_string())?;
-                let mut decoder = GzDecoder::new(src);
-                let mut dst = File::create(&tmp_db_path).map_err(|e| e.to_string())?;
-                let mut buf = [0u8; 64 * 1024];
-                loop {
-                    let n = decoder.read(&mut buf).map_err(|e| e.to_string())?;
-                    if n == 0 {
-                        break;
-                    }
-                    dst.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+            let src = File::open(&tmp_gz_verify).map_err(|e| UpdaterError::Io(e.to_string()))?;
+            let mut decoder = GzDecoder::new(src);
+            let mut dst =
+                File::create(&tmp_db_verify).map_err(|e| UpdaterError::Io(e.to_string()))?;
+            loop {
+                let n = decoder
+                    .read(&mut buf)
+                    .map_err(|e| UpdaterError::Io(e.to_string()))?;
+                if n == 0 {
+                    break;
                 }
-                dst.flush().map_err(|e| e.to_string())?;
+                dst.write_all(&buf[..n])
+                    .map_err(|e| UpdaterError::Io(e.to_string()))?;
             }
+            dst.flush().map_err(|e| UpdaterError::Io(e.to_string()))?;
 
-            validate_sqlite_pack(&tmp_db_path)?;
+            validate_sqlite_pack(&tmp_db_verify).map_err(UpdaterError::Upstream)?;
+            Ok(())
+        })
+        .await
+        .map_err(|e| UpdaterError::Io(e.to_string()))??;
 
-            let backup_db_path = target_db_path.with_extension("db.bak");
+        let backup_db_path = target_db_path.with_extension("db.bak");
+        let pack_id_swap = entry.id.clone();
+        catalog.with_exclusive_swap(&pack_id_swap, || -> Result<(), UpdaterError> {
             let _ = fs::remove_file(&backup_db_path);
-
-            catalog.close();
             let had_existing = target_db_path.exists();
             if had_existing {
-                if let Err(e) = fs::rename(&target_db_path, &backup_db_path) {
-                    catalog.reload();
-                    return Err(format!(
-                        "Failed to back up current pack '{}' before swap: {e}",
-                        entry.id
-                    ));
-                }
+                fs::rename(&target_db_path, &backup_db_path).map_err(|e| {
+                    UpdaterError::Io(format!(
+                        "Failed to back up current pack '{pack_id_swap}' before swap: {e}"
+                    ))
+                })?;
             }
-
             if let Err(e) = fs::rename(&tmp_db_path, &target_db_path) {
                 if had_existing {
                     let _ = fs::rename(&backup_db_path, &target_db_path);
                 }
-                catalog.reload();
-                return Err(format!("Failed to install pack '{}': {e}", entry.id));
+                return Err(UpdaterError::Io(format!(
+                    "Failed to install pack '{pack_id_swap}': {e}"
+                )));
             }
-
             for suffix in ["-wal", "-shm"] {
                 let p = format!("{}{}", target_db_path.display(), suffix);
                 let _ = fs::remove_file(p);
             }
             let _ = fs::remove_file(&backup_db_path);
-            catalog.reload();
+            Ok(())
+        })?;
 
-            let installed = catalog
-                .get_installed_packs()
-                .into_iter()
-                .find(|p| p.id == entry.id);
+        let installed = catalog
+            .get_installed_packs()
+            .into_iter()
+            .find(|p| p.id == entry.id);
 
-            Ok(InstallPackResult {
-                id: entry.id.clone(),
-                version: installed
-                    .as_ref()
-                    .and_then(|p| p.version.clone())
-                    .unwrap_or_else(|| entry.version.clone()),
-                issue_count: installed.as_ref().map(|p| p.issue_count).unwrap_or(entry.issue_count),
-                series_count: installed.as_ref().map(|p| p.series_count).unwrap_or(entry.series_count),
-            })
-        }
-        .await;
-
-        let _ = fs::remove_file(&tmp_gz_path);
-        let _ = fs::remove_file(&tmp_db_path);
-
-        result
+        Ok(InstallPackResult {
+            id: entry.id.clone(),
+            version: installed
+                .as_ref()
+                .and_then(|p| p.version.clone())
+                .unwrap_or_else(|| entry.version.clone()),
+            issue_count: installed
+                .as_ref()
+                .map(|p| p.issue_count)
+                .unwrap_or(entry.issue_count),
+            series_count: installed
+                .as_ref()
+                .map(|p| p.series_count)
+                .unwrap_or(entry.series_count),
+        })
     }
 
     pub async fn install_or_update_pack(
@@ -387,8 +516,8 @@ impl CatalogUpdater {
         paths: &AppPaths,
         pack_id: &str,
         override_url: Option<&str>,
-    ) -> Result<InstallPackResult, String> {
-        validate_pack_id(pack_id)?;
+    ) -> Result<InstallPackResult, UpdaterError> {
+        validate_pack_id(pack_id).map_err(UpdaterError::InvalidPackId)?;
         let _guard = self.update_lock.lock().await;
 
         let (manifest_url, remote) = self
@@ -398,7 +527,9 @@ impl CatalogUpdater {
             .packs
             .iter()
             .find(|p| p.id == pack_id)
-            .ok_or_else(|| format!("Pack '{pack_id}' not found in catalog manifest"))?;
+            .ok_or_else(|| {
+                UpdaterError::NotFound(format!("Pack '{pack_id}' not found in catalog manifest"))
+            })?;
 
         self.install_pack_locked(client, catalog, paths, &manifest_url, entry)
             .await
@@ -409,24 +540,26 @@ impl CatalogUpdater {
         catalog: &CatalogReader,
         paths: &AppPaths,
         pack_id: &str,
-    ) -> Result<RemovePackResult, String> {
-        validate_pack_id(pack_id)?;
+    ) -> Result<RemovePackResult, UpdaterError> {
+        validate_pack_id(pack_id).map_err(UpdaterError::InvalidPackId)?;
         let _guard = self.update_lock.lock().await;
-        let target_db_path = paths.pack_db_path(pack_id)?;
+        let target_db_path = paths
+            .pack_db_path(pack_id)
+            .map_err(UpdaterError::InvalidPackId)?;
 
-        catalog.close();
-        let existed = target_db_path.exists();
-        if existed {
-            if let Err(e) = fs::remove_file(&target_db_path) {
-                catalog.reload();
-                return Err(format!("Failed to remove pack '{pack_id}': {e}"));
+        let existed = catalog.with_exclusive_swap(pack_id, || -> Result<bool, UpdaterError> {
+            let existed = target_db_path.exists();
+            if existed {
+                fs::remove_file(&target_db_path).map_err(|e| {
+                    UpdaterError::Io(format!("Failed to remove pack '{pack_id}': {e}"))
+                })?;
             }
-        }
-        for suffix in ["-wal", "-shm"] {
-            let p = format!("{}{}", target_db_path.display(), suffix);
-            let _ = fs::remove_file(p);
-        }
-        catalog.reload();
+            for suffix in ["-wal", "-shm"] {
+                let p = format!("{}{}", target_db_path.display(), suffix);
+                let _ = fs::remove_file(p);
+            }
+            Ok(existed)
+        })?;
 
         Ok(RemovePackResult {
             id: pack_id.to_string(),
@@ -441,7 +574,7 @@ impl CatalogUpdater {
         catalog: &CatalogReader,
         paths: &AppPaths,
         override_url: Option<&str>,
-    ) -> Result<ApplyUpdateResult, String> {
+    ) -> Result<ApplyUpdateResult, UpdaterError> {
         let _guard = self.update_lock.lock().await;
 
         let (manifest_url, remote) = self
@@ -455,7 +588,11 @@ impl CatalogUpdater {
             .collect();
 
         let targets: Vec<&RemotePackManifestEntry> = if installed_ids.is_empty() {
-            let defaults: Vec<_> = remote.packs.iter().filter(|p| p.default_installed).collect();
+            let defaults: Vec<_> = remote
+                .packs
+                .iter()
+                .filter(|p| p.default_installed)
+                .collect();
             if defaults.is_empty() {
                 remote.packs.iter().take(1).collect()
             } else {
@@ -495,15 +632,13 @@ fn validate_sqlite_pack(path: &Path) -> Result<(), String> {
     .map_err(|e| format!("Downloaded catalog pack is not a valid SQLite database: {e}"))?;
     let table_count: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('series', 'issues', 'series_fts', 'issues_fts', 'sync_state')",
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('series', 'series_categories', 'series_tags', 'issues', 'series_fts', 'issues_fts', 'sync_state')",
             [],
             |r| r.get(0),
         )
         .map_err(|e| format!("Failed to validate downloaded pack schema: {e}"))?;
-    if table_count != 5 {
-        return Err(
-            "Downloaded catalog pack is missing required tables (series/issues/series_fts/issues_fts/sync_state)".to_string(),
-        );
+    if table_count != 7 {
+        return Err("Downloaded catalog pack is missing required Schema v3 tables".to_string());
     }
     Ok(())
 }
@@ -518,10 +653,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn v2_manifest_parses_and_validates_packs() {
+    fn v3_manifest_parses_and_validates_packs() {
         let raw = r#"{
             "version": "2026-12-20T00:00:00.000Z",
-            "schemaVersion": 2,
+            "schemaVersion": 3,
             "builtAt": 1766188800000,
             "packs": [
                 {
@@ -542,7 +677,7 @@ mod tests {
             ]
         }"#;
         let manifest: RemoteCatalogManifest = serde_json::from_str(raw).unwrap();
-        assert_eq!(manifest.schema_version, 2);
+        assert_eq!(manifest.schema_version, 3);
         assert_eq!(manifest.packs.len(), 1);
         assert!(validate_manifest(&manifest).is_ok());
     }
@@ -557,11 +692,11 @@ mod tests {
         }"#;
         let manifest: RemoteCatalogManifest = serde_json::from_str(raw).unwrap();
         let err = validate_manifest(&manifest).unwrap_err();
-        assert!(err.contains("requires a newer version"));
+        assert!(err.message().contains("requires a newer version"));
 
         let bad_id = r#"{
             "version": "2026-12-20T00:00:00.000Z",
-            "schemaVersion": 2,
+            "schemaVersion": 3,
             "builtAt": 1766188800000,
             "packs": [
                 {

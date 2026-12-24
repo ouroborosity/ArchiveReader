@@ -105,10 +105,7 @@ fn parse_retry_after_header(value: &str) -> Option<u64> {
         let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
         let days = era * 146_097 + doe - 719_468;
         let target_secs = days * 86_400 + hour * 3600 + min * 60 + sec;
-        let now_secs = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .ok()?
-            .as_secs() as i64;
+        let now_secs = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs() as i64;
         let delta = target_secs - now_secs;
         if delta > 0 {
             return Some((delta as u64).saturating_mul(1000).min(30_000));
@@ -248,7 +245,10 @@ mod tests {
             let exp = 1000u64.saturating_mul(1u64 << attempt.min(10));
             let min = exp.saturating_mul(75) / 100;
             let max = exp.saturating_mul(125) / 100;
-            assert!(ms >= min && ms <= max, "attempt={attempt} ms={ms} not in [{min}, {max}]");
+            assert!(
+                ms >= min && ms <= max,
+                "attempt={attempt} ms={ms} not in [{min}, {max}]"
+            );
         }
     }
 }

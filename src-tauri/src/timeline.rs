@@ -38,6 +38,7 @@ impl EffectiveCadence {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "status", rename_all = "camelCase")]
+#[allow(clippy::large_enum_variant)]
 pub enum CalendarSlot {
     #[serde(rename = "available", rename_all = "camelCase")]
     Available {
@@ -72,6 +73,7 @@ pub struct StackedIssue {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "status", rename_all = "camelCase")]
+#[allow(clippy::large_enum_variant)]
 pub enum DailyDayCell {
     #[serde(rename = "available")]
     Available {
@@ -113,6 +115,7 @@ pub enum TimelineYearSection {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type")]
+#[allow(clippy::large_enum_variant)]
 pub enum SequentialSlot {
     #[serde(rename = "available", rename_all = "camelCase")]
     Available {
@@ -240,12 +243,9 @@ fn detect_cadence(series: &SeriesRow, issues: &[IssueRow]) -> EffectiveCadence {
         }
 
         if !months_by_year.is_empty() {
-            let max_months_in_year = months_by_year
-                .values()
-                .map(|s| s.len())
-                .max()
-                .unwrap_or(0);
-            if (combined_count as f64) > (dated_issues.len() as f64) * 0.4 && max_months_in_year <= 6
+            let max_months_in_year = months_by_year.values().map(|s| s.len()).max().unwrap_or(0);
+            if (combined_count as f64) > (dated_issues.len() as f64) * 0.4
+                && max_months_in_year <= 6
             {
                 return EffectiveCadence::Bimonthly;
             }
@@ -364,7 +364,8 @@ fn days_in_month(year: i64, month: u32) -> u32 {
 }
 
 fn get_day_of_year(year: i64, month: u32, day: u32) -> u32 {
-    NaiveDate::from_ymd_opt(year as i32, month, day)
+    let clamped_day = day.clamp(1, days_in_month(year, month));
+    NaiveDate::from_ymd_opt(year as i32, month, clamped_day)
         .map(|d| d.ordinal())
         .unwrap_or(1)
 }
@@ -374,7 +375,10 @@ pub fn build_series_timeline(
     all_issues: &[IssueRow],
     hide_restricted: bool,
 ) -> SeriesTimeline {
-    let restricted_count = all_issues.iter().filter(|i| i.access_restricted == 1).count();
+    let restricted_count = all_issues
+        .iter()
+        .filter(|i| i.access_restricted == 1)
+        .count();
     let visible: Vec<IssueRow> = if hide_restricted {
         all_issues
             .iter()
@@ -397,7 +401,12 @@ pub fn build_series_timeline(
         );
     }
 
-    build_calendar_timeline(&visible, all_issues.len(), restricted_count, effective_cadence)
+    build_calendar_timeline(
+        &visible,
+        all_issues.len(),
+        restricted_count,
+        effective_cadence,
+    )
 }
 
 fn build_calendar_timeline(
@@ -406,16 +415,20 @@ fn build_calendar_timeline(
     restricted_count: usize,
     effective_cadence: EffectiveCadence,
 ) -> SeriesTimeline {
-    let issues_with_year: Vec<IssueRow> = issues
-        .iter()
-        .filter(|i| i.pub_year.is_some())
-        .cloned()
-        .collect();
-    let unmatched: Vec<IssueRow> = issues
-        .iter()
-        .filter(|i| i.pub_year.is_none())
-        .cloned()
-        .collect();
+    const MIN_VALID_YEAR: i64 = 1700;
+    const MAX_VALID_YEAR: i64 = 2100;
+    const MAX_YEAR_SPAN: i64 = 200;
+
+    let mut issues_with_year: Vec<IssueRow> = Vec::new();
+    let mut unmatched: Vec<IssueRow> = Vec::new();
+    for issue in issues {
+        match issue.pub_year {
+            Some(y) if (MIN_VALID_YEAR..=MAX_VALID_YEAR).contains(&y) => {
+                issues_with_year.push(issue.clone());
+            }
+            _ => unmatched.push(issue.clone()),
+        }
+    }
 
     if issues_with_year.is_empty() {
         return SeriesTimeline {
@@ -431,8 +444,17 @@ fn build_calendar_timeline(
         };
     }
 
-    let min_year = issues_with_year.iter().filter_map(|i| i.pub_year).min().unwrap();
-    let max_year = issues_with_year.iter().filter_map(|i| i.pub_year).max().unwrap();
+    let min_year = issues_with_year
+        .iter()
+        .filter_map(|i| i.pub_year)
+        .min()
+        .unwrap();
+    let max_year = issues_with_year
+        .iter()
+        .filter_map(|i| i.pub_year)
+        .max()
+        .unwrap()
+        .min(min_year + MAX_YEAR_SPAN);
 
     let mut by_year: HashMap<i64, Vec<IssueRow>> = HashMap::new();
     for issue in issues_with_year {
@@ -525,7 +547,10 @@ fn build_calendar_timeline(
             let mut without_day = Vec::new();
             for iss in year_issues.into_iter().filter(|i| i.is_special == 0) {
                 match (iss.pub_month, iss.pub_day) {
-                    (Some(m), Some(d)) if (1..=12).contains(&m) && (1..=31).contains(&d) => {
+                    (Some(m), Some(d))
+                        if (1..=12).contains(&m)
+                            && (1..=days_in_month(year, m as u32) as i64).contains(&d) =>
+                    {
                         by_month_day
                             .entry((m as u32, d as u32))
                             .or_default()
@@ -605,8 +630,8 @@ fn build_calendar_timeline(
                 if let Some(m) = iss.pub_month.filter(|&m| (1..=12).contains(&m)) {
                     let day = iss.pub_day.unwrap_or(1).clamp(1, 31) as u32;
                     let doy = get_day_of_year(year, m as u32, day);
-                    let slot_idx = ((doy.saturating_sub(1) / days_per_slot) as usize)
-                        .min(total_slots - 1);
+                    let slot_idx =
+                        ((doy.saturating_sub(1) / days_per_slot) as usize).min(total_slots - 1);
                     slot_groups.entry(slot_idx).or_default().push(iss);
                 } else {
                     undated_raw.push(iss);
@@ -615,9 +640,10 @@ fn build_calendar_timeline(
 
             let mut slots = Vec::with_capacity(total_slots);
             let mut available_count = 0;
+            let jan1_opt = NaiveDate::from_ymd_opt(year as i32, 1, 1);
 
             for idx in 0..total_slots {
-                let Some(jan1) = NaiveDate::from_ymd_opt(year as i32, 1, 1) else {
+                let Some(jan1) = jan1_opt else {
                     continue;
                 };
                 let approx = jan1 + chrono::Duration::days((idx as i64) * (days_per_slot as i64));
@@ -737,10 +763,16 @@ fn build_calendar_timeline(
                     }
                 }
 
+                let start_month = primary
+                    .pub_month
+                    .filter(|&m| (1..=12).contains(&m))
+                    .unwrap_or(month);
                 let issue_label = match primary.pub_month_end {
-                    Some(pme) if pme > month && (1..=12).contains(&pme) => {
-                        format!("{} / {} {}", MONTH_ABBR[month as usize], MONTH_ABBR[pme as usize], year)
-                            .replace(" / ", "/")
+                    Some(pme) if pme > start_month && (1..=12).contains(&pme) => {
+                        format!(
+                            "{}/{} {}",
+                            MONTH_ABBR[start_month as usize], MONTH_ABBR[pme as usize], year
+                        )
                     }
                     _ => base_label,
                 };
@@ -924,6 +956,7 @@ mod tests {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn make_issue(
         identifier: &str,
         pub_year: Option<i64>,
@@ -962,9 +995,36 @@ mod tests {
     fn builds_monthly_grid_with_missing_covered_and_stacking() {
         let series = make_series("monthly", "calendar");
         let issues = vec![
-            make_issue("jan-84-low", Some(1984), Some(1), None, None, None, None, 50),
-            make_issue("jan-84-high", Some(1984), Some(1), None, None, None, None, 500),
-            make_issue("jul-aug-84", Some(1984), Some(7), Some(8), None, None, None, 100),
+            make_issue(
+                "jan-84-low",
+                Some(1984),
+                Some(1),
+                None,
+                None,
+                None,
+                None,
+                50,
+            ),
+            make_issue(
+                "jan-84-high",
+                Some(1984),
+                Some(1),
+                None,
+                None,
+                None,
+                None,
+                500,
+            ),
+            make_issue(
+                "jul-aug-84",
+                Some(1984),
+                Some(7),
+                Some(8),
+                None,
+                None,
+                None,
+                100,
+            ),
             make_issue("mar-86", Some(1986), Some(3), None, None, None, None, 200),
             make_issue("undated", None, None, None, None, None, None, 10),
         ];
@@ -1044,14 +1104,43 @@ mod tests {
     fn stacks_duplicate_volume_issue_scans_in_undated_in_year() {
         let series = make_series("monthly", "calendar");
         let issues = vec![
-            make_issue("scan-a", Some(1963), None, None, None, Some(12), Some(1), 10),
-            make_issue("scan-b", Some(1963), None, None, None, Some(12), Some(1), 200),
-            make_issue("scan-c", Some(1963), None, None, None, Some(12), Some(2), 50),
+            make_issue(
+                "scan-a",
+                Some(1963),
+                None,
+                None,
+                None,
+                Some(12),
+                Some(1),
+                10,
+            ),
+            make_issue(
+                "scan-b",
+                Some(1963),
+                None,
+                None,
+                None,
+                Some(12),
+                Some(1),
+                200,
+            ),
+            make_issue(
+                "scan-c",
+                Some(1963),
+                None,
+                None,
+                None,
+                Some(12),
+                Some(2),
+                50,
+            ),
         ];
 
         let tl = build_series_timeline(&series, &issues, false);
         match &tl.years[0] {
-            TimelineYearSection::Year { undated_in_year, .. } => {
+            TimelineYearSection::Year {
+                undated_in_year, ..
+            } => {
                 assert_eq!(undated_in_year.len(), 2);
                 assert_eq!(undated_in_year[0].primary.identifier, "scan-b");
                 assert_eq!(undated_in_year[0].scans.len(), 2);
@@ -1064,7 +1153,18 @@ mod tests {
     fn auto_detects_daily_cadence_and_builds_12_daily_months() {
         let series = make_series("auto", "auto");
         let issues: Vec<IssueRow> = (1..=14)
-            .map(|d| make_issue(&format!("daily-{d}"), Some(1905), Some(11), None, Some(d), None, None, 10))
+            .map(|d| {
+                make_issue(
+                    &format!("daily-{d}"),
+                    Some(1905),
+                    Some(11),
+                    None,
+                    Some(d),
+                    None,
+                    None,
+                    10,
+                )
+            })
             .collect();
 
         let tl = build_series_timeline(&series, &issues, false);
@@ -1122,6 +1222,53 @@ mod tests {
                 assert!(matches!(slots[0], CalendarSlot::Available { .. }));
             }
             _ => panic!("expected 1980"),
+        }
+    }
+
+    #[test]
+    fn clamps_extreme_years_and_routes_invalid_daily_dates_to_undated() {
+        let s = make_series("daily", "calendar");
+        let tl = build_series_timeline(
+            &s,
+            &[
+                make_issue(
+                    "bad-year",
+                    Some(999_999),
+                    Some(1),
+                    None,
+                    Some(1),
+                    None,
+                    None,
+                    10,
+                ),
+                make_issue(
+                    "feb-30",
+                    Some(1990),
+                    Some(2),
+                    None,
+                    Some(30),
+                    None,
+                    None,
+                    10,
+                ),
+                make_issue("valid", Some(1990), Some(2), None, Some(14), None, None, 10),
+            ],
+            false,
+        );
+        assert_eq!(tl.unmatched.len(), 1);
+        assert_eq!(tl.unmatched[0].identifier, "bad-year");
+        assert_eq!(tl.years.len(), 1);
+        match &tl.years[0] {
+            TimelineYearSection::Year {
+                available_count,
+                undated_in_year,
+                ..
+            } => {
+                assert_eq!(*available_count, 1);
+                assert_eq!(undated_in_year.len(), 1);
+                assert_eq!(undated_in_year[0].primary.identifier, "feb-30");
+            }
+            _ => panic!("expected 1990"),
         }
     }
 }

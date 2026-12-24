@@ -10,20 +10,17 @@ pub const RELEASES_LATEST_URL: &str =
     "https://github.com/ouroborosity/ArchiveReader/releases/latest";
 pub const DOWNLOAD_BASE_URL: &str =
     "https://github.com/ouroborosity/ArchiveReader/releases/download";
-pub const RELEASE_TAG_BASE_URL: &str =
-    "https://github.com/ouroborosity/ArchiveReader/releases/tag";
+pub const RELEASE_TAG_BASE_URL: &str = "https://github.com/ouroborosity/ArchiveReader/releases/tag";
 pub const WINDOWS_ASSET_NAME: &str = "ArchiveReader-windows-x64-portable.zip";
 pub const ANDROID_ASSET_NAME: &str = "ArchiveReader-android-arm64.apk";
+pub const SHA256SUMS_ASSET_NAME: &str = "SHA256SUMS.txt";
 
 const CACHE_KEY_JSON: &str = "app_update_cached_json";
 const CACHE_KEY_CHECKED_AT: &str = "app_update_checked_at";
 const CACHE_TTL_MS: i64 = 6 * 60 * 60 * 1000;
 
-fn user_agent() -> String {
-    format!(
-        "ArchiveReader/{} (https://github.com/ouroborosity/ArchiveReader)",
-        env!("CARGO_PKG_VERSION")
-    )
+fn user_agent() -> &'static str {
+    archive_core::USER_AGENT
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -53,17 +50,20 @@ struct LatestReleaseResponse {
     tag_name: String,
 }
 
-pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
+fn parse_semver_with_pre(raw: &str) -> Option<((u64, u64, u64), Option<String>)> {
     let trimmed = raw.trim();
     let without_v = trimmed
         .strip_prefix('v')
         .or_else(|| trimmed.strip_prefix('V'))
         .unwrap_or(trimmed);
-    let core = without_v
-        .split(['-', '+'])
-        .next()
-        .unwrap_or(without_v)
-        .trim();
+    let without_build = without_v.split('+').next().unwrap_or(without_v);
+    let (core, pre) = match without_build.split_once('-') {
+        Some((c, p)) => (
+            c.trim(),
+            Some(p.trim().to_string()).filter(|s| !s.is_empty()),
+        ),
+        None => (without_build.trim(), None),
+    };
     let mut parts = core.split('.');
     let major = parts.next()?.parse::<u64>().ok()?;
     let minor = parts.next()?.parse::<u64>().ok()?;
@@ -71,12 +71,29 @@ pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
     if parts.next().is_some() {
         return None;
     }
-    Some((major, minor, patch))
+    Some(((major, minor, patch), pre))
+}
+
+pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
+    parse_semver_with_pre(raw).map(|(core, _)| core)
 }
 
 pub fn is_newer_version(current: &str, remote: &str) -> bool {
-    match (parse_semver(current), parse_semver(remote)) {
-        (Some(cur), Some(rem)) => rem > cur,
+    match (
+        parse_semver_with_pre(current),
+        parse_semver_with_pre(remote),
+    ) {
+        (Some((cur, cur_pre)), Some((rem, rem_pre))) => {
+            if rem != cur {
+                return rem > cur;
+            }
+            match (cur_pre, rem_pre) {
+                // Release > prerelease for same core version (e.g. 1.2.3 > 1.2.3-beta.1).
+                (Some(_), None) => true,
+                (None, Some(_)) | (None, None) => false,
+                (Some(c), Some(r)) => r > c,
+            }
+        }
         _ => false,
     }
 }
@@ -139,6 +156,21 @@ pub fn build_release_url(tag_name: &str) -> String {
     format!("{RELEASE_TAG_BASE_URL}/{encoded_tag}")
 }
 
+pub fn parse_sha256_for_asset(sums_text: &str, asset_name: &str) -> Option<String> {
+    for line in sums_text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let hash = parts.next()?;
+        let name = parts.next()?.trim_start_matches('*');
+        if hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit()) && name == asset_name {
+            return Some(hash.to_ascii_lowercase());
+        }
+    }
+    None
+}
 pub fn select_download_url(tag_name: &str, platform: &str) -> String {
     let (windows_url, android_url) = build_asset_urls(tag_name);
     match platform {
@@ -146,6 +178,11 @@ pub fn select_download_url(tag_name: &str, platform: &str) -> String {
         "windows" => windows_url,
         _ => build_release_url(tag_name),
     }
+}
+
+pub fn build_sha256sums_url(tag_name: &str) -> String {
+    let encoded_tag = urlencoding::encode(tag_name.trim());
+    format!("{DOWNLOAD_BASE_URL}/{encoded_tag}/{SHA256SUMS_ASSET_NAME}")
 }
 
 /// Rejects any zip entry path that could escape the extraction root (zip-slip).
@@ -209,7 +246,7 @@ impl AppUpdateService {
             .trim()
             .parse::<i64>()
             .ok()?;
-        if now_ms.saturating_sub(checked_at) > CACHE_TTL_MS {
+        if checked_at > now_ms || now_ms.saturating_sub(checked_at) > CACHE_TTL_MS {
             return None;
         }
         let raw_json = user_db.get_app_setting(CACHE_KEY_JSON)?;
@@ -260,8 +297,8 @@ impl AppUpdateService {
 
         let info = Self::build_info(&tag_name, now_ms, false);
         if let Ok(serialized) = serde_json::to_string(&info) {
-            user_db.set_app_setting(CACHE_KEY_JSON, &serialized);
-            user_db.set_app_setting(CACHE_KEY_CHECKED_AT, &now_ms.to_string());
+            let _ = user_db.set_app_setting(CACHE_KEY_JSON, &serialized);
+            let _ = user_db.set_app_setting(CACHE_KEY_CHECKED_AT, &now_ms.to_string());
         }
 
         Ok(info)
@@ -272,6 +309,7 @@ impl AppUpdateService {
         &self,
         _client: &Client,
         _user_db: &UserDb,
+        _data_dir: &Path,
     ) -> Result<Value, InstallError> {
         Err(InstallError::BadRequest(
             "Self-update is only supported on portable Windows builds.".to_string(),
@@ -283,9 +321,11 @@ impl AppUpdateService {
         &self,
         client: &Client,
         user_db: &UserDb,
+        data_dir: &Path,
     ) -> Result<Value, InstallError> {
+        use sha2::{Digest, Sha256};
         use std::fs::{self, File};
-        use std::io::Write;
+        use std::io::{Read, Write};
         use std::os::windows::process::CommandExt;
         use std::process::Command;
 
@@ -317,19 +357,55 @@ impl AppUpdateService {
             .map_err(|e| InstallError::Failed(format!("Unable to resolve executable path: {e}")))?;
         let exe_dir = exe_path
             .parent()
-            .ok_or_else(|| InstallError::Failed("Unable to resolve executable directory.".to_string()))?
+            .ok_or_else(|| {
+                InstallError::Failed("Unable to resolve executable directory.".to_string())
+            })?
             .to_path_buf();
 
+        // Fetch SHA256SUMS.txt and verify the release package integrity before extraction.
+        let sums_url = build_sha256sums_url(&info.tag_name);
+        let sums_res = client
+            .get(&sums_url)
+            .header(USER_AGENT, user_agent())
+            .timeout(std::time::Duration::from_secs(30))
+            .send()
+            .await
+            .map_err(|e| {
+                InstallError::Failed(format!("Failed to download release checksums: {e}"))
+            })?;
+        if !sums_res.status().is_success() {
+            return Err(InstallError::Failed(format!(
+                "Release checksums unavailable (HTTP {}). Please update manually from GitHub Releases.",
+                sums_res.status().as_u16()
+            )));
+        }
+        let sums_text = sums_res
+            .text()
+            .await
+            .map_err(|e| InstallError::Failed(format!("Failed to read release checksums: {e}")))?;
+        let expected_sha =
+            parse_sha256_for_asset(&sums_text, WINDOWS_ASSET_NAME).ok_or_else(|| {
+                InstallError::Failed(format!(
+                    "Missing SHA-256 entry for {WINDOWS_ASSET_NAME} in {SHA256SUMS_ASSET_NAME}."
+                ))
+            })?;
+
         let (windows_zip_url, _) = build_asset_urls(&info.tag_name);
-        let stage_dir = exe_dir.join("data").join("update-stage");
+        let stage_dir = data_dir.join("update-stage");
         let zip_path = stage_dir.join("update.zip");
         let extract_dir = stage_dir.join("extracted");
 
         if stage_dir.exists() {
             let _ = fs::remove_dir_all(&stage_dir);
         }
-        fs::create_dir_all(&extract_dir)
-            .map_err(|e| InstallError::Failed(format!("Failed to create update staging dir: {e}")))?;
+        fs::create_dir_all(&extract_dir).map_err(|e| {
+            InstallError::Failed(format!("Failed to create update staging dir: {e}"))
+        })?;
+
+        let stage_cleanup = stage_dir.clone();
+        let cleanup = || {
+            let _ = fs::remove_dir_all(&stage_cleanup);
+        };
 
         let mut res = match client
             .get(&windows_zip_url)
@@ -340,7 +416,7 @@ impl AppUpdateService {
         {
             Ok(r) => r,
             Err(e) => {
-                let _ = fs::remove_dir_all(&stage_dir);
+                cleanup();
                 return Err(InstallError::Failed(format!(
                     "Failed to download update package: {e}"
                 )));
@@ -349,41 +425,112 @@ impl AppUpdateService {
 
         if !res.status().is_success() {
             let status = res.status().as_u16();
-            let _ = fs::remove_dir_all(&stage_dir);
+            cleanup();
             return Err(InstallError::Failed(format!(
                 "Update download failed with HTTP {status}"
             )));
         }
 
-        let mut zip_file = File::create(&zip_path)
-            .map_err(|e| InstallError::Failed(format!("Failed to create staged zip file: {e}")))?;
-        while let Some(chunk) = res
-            .chunk()
+        let zip_create_path = zip_path.clone();
+        let mut zip_file = tokio::task::spawn_blocking(move || File::create(&zip_create_path))
             .await
-            .map_err(|e| InstallError::Failed(format!("Error reading update download stream: {e}")))?
-        {
-            zip_file
-                .write_all(&chunk)
-                .map_err(|e| InstallError::Failed(format!("Failed to write update package: {e}")))?;
+            .map_err(|e| {
+                cleanup();
+                InstallError::Failed(format!("Failed to create staged zip file: {e}"))
+            })?
+            .map_err(|e| {
+                cleanup();
+                InstallError::Failed(format!("Failed to create staged zip file: {e}"))
+            })?;
+        while let Some(chunk) = res.chunk().await.map_err(|e| {
+            cleanup();
+            InstallError::Failed(format!("Error reading update download stream: {e}"))
+        })? {
+            let bytes = chunk.to_vec();
+            zip_file = tokio::task::spawn_blocking(move || -> Result<File, String> {
+                zip_file.write_all(&bytes).map_err(|e| e.to_string())?;
+                Ok(zip_file)
+            })
+            .await
+            .map_err(|e| {
+                cleanup();
+                InstallError::Failed(format!("Failed to write update package: {e}"))
+            })?
+            .map_err(|e| {
+                cleanup();
+                InstallError::Failed(format!("Failed to write update package: {e}"))
+            })?;
         }
-        zip_file
-            .flush()
-            .map_err(|e| InstallError::Failed(format!("Failed to flush update package: {e}")))?;
-        drop(zip_file);
+        tokio::task::spawn_blocking(move || zip_file.flush())
+            .await
+            .map_err(|e| {
+                cleanup();
+                InstallError::Failed(format!("Failed to flush update package: {e}"))
+            })?
+            .map_err(|e| {
+                cleanup();
+                InstallError::Failed(format!("Failed to flush update package: {e}"))
+            })?;
+
+        let zip_path_hash = zip_path.clone();
+        let actual_sha = tokio::task::spawn_blocking(move || -> Result<String, String> {
+            let mut hasher = Sha256::new();
+            let mut f = File::open(&zip_path_hash).map_err(|e| e.to_string())?;
+            let mut buf = [0u8; 64 * 1024];
+            loop {
+                let n = f.read(&mut buf).map_err(|e| e.to_string())?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&buf[..n]);
+            }
+            Ok(hex::encode(hasher.finalize()))
+        })
+        .await
+        .map_err(|e| {
+            cleanup();
+            InstallError::Failed(format!("Checksum task failed: {e}"))
+        })?
+        .map_err(|e| {
+            cleanup();
+            InstallError::Failed(format!("Failed to hash update package: {e}"))
+        })?;
+
+        if !actual_sha.eq_ignore_ascii_case(&expected_sha) {
+            cleanup();
+            return Err(InstallError::Failed(
+                "Update package SHA-256 checksum mismatch; aborting update.".to_string(),
+            ));
+        }
 
         let zip_path_clone = zip_path.clone();
         let extract_dir_clone = extract_dir.clone();
-        tokio::task::spawn_blocking(move || extract_zip_safely(&zip_path_clone, &extract_dir_clone))
-            .await
-            .map_err(|e| InstallError::Failed(format!("Extraction task failed: {e}")))?
-            .map_err(InstallError::Failed)?;
-
-        let extracted_exe = find_extracted_file(&extract_dir, "ArchiveReader.exe").ok_or_else(|| {
-            InstallError::Failed("Downloaded archive does not contain ArchiveReader.exe.".to_string())
+        tokio::task::spawn_blocking(move || {
+            extract_zip_safely(&zip_path_clone, &extract_dir_clone)
+        })
+        .await
+        .map_err(|e| {
+            cleanup();
+            InstallError::Failed(format!("Extraction task failed: {e}"))
+        })?
+        .map_err(|e| {
+            cleanup();
+            InstallError::Failed(e)
         })?;
-        let exe_meta = fs::metadata(&extracted_exe)
-            .map_err(|e| InstallError::Failed(format!("Unable to stat extracted ArchiveReader.exe: {e}")))?;
+
+        let extracted_exe =
+            find_extracted_file(&extract_dir, "ArchiveReader.exe").ok_or_else(|| {
+                cleanup();
+                InstallError::Failed(
+                    "Downloaded archive does not contain ArchiveReader.exe.".to_string(),
+                )
+            })?;
+        let exe_meta = fs::metadata(&extracted_exe).map_err(|e| {
+            cleanup();
+            InstallError::Failed(format!("Unable to stat extracted ArchiveReader.exe: {e}"))
+        })?;
         if exe_meta.len() == 0 {
+            cleanup();
             return Err(InstallError::Failed(
                 "Extracted ArchiveReader.exe is empty.".to_string(),
             ));
@@ -396,7 +543,7 @@ impl AppUpdateService {
 
         let target_exe = exe_dir.join("ArchiveReader.exe");
         let target_loader = exe_dir.join("WebView2Loader.dll");
-        let cmd_path = stage_dir.join("apply-update.cmd");
+        let ps1_path = stage_dir.join("apply-update.ps1");
 
         let script = build_windows_updater_script(
             &extracted_exe,
@@ -406,14 +553,28 @@ impl AppUpdateService {
             &stage_dir,
         );
 
-        fs::write(&cmd_path, script)
-            .map_err(|e| InstallError::Failed(format!("Failed to write updater script: {e}")))?;
+        fs::write(&ps1_path, script).map_err(|e| {
+            cleanup();
+            InstallError::Failed(format!("Failed to write updater script: {e}"))
+        })?;
 
-        Command::new("cmd.exe")
-            .args(["/C", &cmd_path.to_string_lossy()])
+        Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
+            .arg(&ps1_path)
             .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
             .spawn()
-            .map_err(|e| InstallError::Failed(format!("Failed to launch updater script: {e}")))?;
+            .map_err(|e| {
+                cleanup();
+                InstallError::Failed(format!("Failed to launch updater script: {e}"))
+            })?;
 
         Ok(json!({ "restarting": true }))
     }
@@ -433,6 +594,9 @@ fn extract_zip_safely(zip_path: &Path, dest_dir: &Path) -> Result<(), String> {
         .canonicalize()
         .map_err(|e| format!("Failed to canonicalize staging directory: {e}"))?;
 
+    const MAX_UNCOMPRESSED_BYTES: u64 = 256 * 1024 * 1024;
+    let mut total_uncompressed: u64 = 0;
+
     for i in 0..archive.len() {
         let mut entry = archive
             .by_index(i)
@@ -441,6 +605,13 @@ fn extract_zip_safely(zip_path: &Path, dest_dir: &Path) -> Result<(), String> {
 
         if !is_safe_zip_entry_name(&raw_name) {
             return Err(format!("Unsafe zip entry path rejected: '{raw_name}'"));
+        }
+        if entry.is_symlink() {
+            return Err(format!("Unsafe symlink entry rejected: '{raw_name}'"));
+        }
+        total_uncompressed = total_uncompressed.saturating_add(entry.size());
+        if total_uncompressed > MAX_UNCOMPRESSED_BYTES {
+            return Err("Update archive exceeds maximum allowed uncompressed size.".to_string());
         }
 
         let rel_path = Path::new(&raw_name);
@@ -498,12 +669,8 @@ fn find_extracted_file(root: &Path, filename: &str) -> Option<std::path::PathBuf
 }
 
 #[cfg(target_os = "windows")]
-fn escape_batch_value(value: &str) -> String {
-    value
-        .replace('\r', "")
-        .replace('\n', "")
-        .replace('"', "")
-        .replace('%', "%%")
+fn escape_ps_single_quoted(value: &str) -> String {
+    value.replace('\'', "''")
 }
 
 #[cfg(target_os = "windows")]
@@ -514,40 +681,31 @@ fn build_windows_updater_script(
     target_loader: &Path,
     stage_dir: &Path,
 ) -> String {
-    let src_exe = escape_batch_value(&extracted_exe.to_string_lossy());
-    let dst_exe = escape_batch_value(&target_exe.to_string_lossy());
-    let stage = escape_batch_value(&stage_dir.to_string_lossy());
+    let src_exe = escape_ps_single_quoted(&extracted_exe.to_string_lossy());
+    let dst_exe = escape_ps_single_quoted(&target_exe.to_string_lossy());
+    let stage = escape_ps_single_quoted(&stage_dir.to_string_lossy());
 
-    let loader_line = if let Some(loader) = extracted_loader {
+    let loader_block = if let Some(loader) = extracted_loader {
+        let src_loader = escape_ps_single_quoted(&loader.to_string_lossy());
+        let dst_loader = escape_ps_single_quoted(&target_loader.to_string_lossy());
         format!(
-            "copy /Y \"{}\" \"{}\" >nul 2>&1\r\n",
-            escape_batch_value(&loader.to_string_lossy()),
-            escape_batch_value(&target_loader.to_string_lossy())
+            "\r\nfor ($j = 0; $j -lt 15; $j++) {{\r\n  try {{ Copy-Item -LiteralPath '{src_loader}' -Destination '{dst_loader}' -Force -ErrorAction Stop; break }} catch {{ Start-Sleep -Milliseconds 300 }}\r\n}}\r\n"
         )
     } else {
         String::new()
     };
 
     format!(
-        "@echo off\r\n\
-setlocal\r\n\
-set \"SRC_EXE={src_exe}\"\r\n\
-set \"DST_EXE={dst_exe}\"\r\n\
-set \"STAGE_DIR={stage}\"\r\n\
-set /a TRIES=0\r\n\
-:WAIT_LOOP\r\n\
-ping -n 2 127.0.0.1 >nul\r\n\
-copy /Y \"%SRC_EXE%\" \"%DST_EXE%\" >nul 2>&1\r\n\
-if %ERRORLEVEL% EQU 0 goto COPIED\r\n\
-set /a TRIES+=1\r\n\
-if %TRIES% LSS 30 goto WAIT_LOOP\r\n\
-goto CLEANUP\r\n\
-:COPIED\r\n\
-{loader_line}\
-start \"\" \"%DST_EXE%\"\r\n\
-:CLEANUP\r\n\
-start /b \"\" cmd.exe /c \"ping -n 2 127.0.0.1 >nul & rmdir /s /q \"%STAGE_DIR%\"\"\r\n\
-exit /b 0\r\n"
+        "$ErrorActionPreference = 'SilentlyContinue'\r\n\
+$copied = $false\r\n\
+for ($i = 0; $i -lt 40; $i++) {{\r\n\
+  Start-Sleep -Milliseconds 300\r\n\
+  try {{ Copy-Item -LiteralPath '{src_exe}' -Destination '{dst_exe}' -Force -ErrorAction Stop; $copied = $true; break }} catch {{}}\r\n\
+}}\r\n\
+if ($copied) {{{loader_block}}}\r\n\
+Start-Process -FilePath '{dst_exe}'\r\n\
+Start-Sleep -Seconds 2\r\n\
+Remove-Item -LiteralPath '{stage}' -Recurse -Force\r\n"
     )
 }
 
@@ -618,7 +776,10 @@ mod tests {
             std::process::id(),
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
         ));
-        let fake_exe = temp_root.join("target").join("debug").join("ArchiveReader.exe");
+        let fake_exe = temp_root
+            .join("target")
+            .join("debug")
+            .join("ArchiveReader.exe");
         std::fs::create_dir_all(fake_exe.parent().unwrap()).unwrap();
         std::fs::write(temp_root.join("Cargo.toml"), "[package]\nname='test'\n").unwrap();
 
@@ -629,5 +790,22 @@ mod tests {
         assert!(!is_running_in_cargo_target(&portable_exe));
 
         let _ = std::fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
+    fn parses_sha256sums_entries() {
+        let hash = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
+        let sums = format!(
+            "# release checksums\n\
+             {}  ArchiveReader-android-arm64.apk\n\
+             {} *ArchiveReader-windows-x64-portable.zip\n",
+            "0".repeat(64),
+            hash.to_uppercase()
+        );
+        assert_eq!(
+            parse_sha256_for_asset(&sums, WINDOWS_ASSET_NAME).as_deref(),
+            Some(hash)
+        );
+        assert!(parse_sha256_for_asset(&sums, "missing.zip").is_none());
     }
 }

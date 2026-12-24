@@ -2,11 +2,8 @@ use regex::Regex;
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
-static IGNORED_CODES: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
-    HashSet::from([
-        "und", "zxx", "mul", "mis", "qaa", "none", "unknown", "n/a",
-    ])
-});
+static IGNORED_CODES: LazyLock<HashSet<&'static str>> =
+    LazyLock::new(|| HashSet::from(["und", "zxx", "mul", "mis", "qaa", "none", "unknown", "n/a"]));
 
 static PAREN_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s*\([^)]*\)\s*").unwrap());
 static SUFFIX_RE: LazyLock<Regex> =
@@ -169,7 +166,10 @@ mod tests {
         assert_eq!(normalize_language(Some("tur")).as_deref(), Some("Turkish"));
         assert_eq!(normalize_language(Some("Scr")).as_deref(), Some("Croatian"));
         assert_eq!(normalize_language(Some("Scc")).as_deref(), Some("Serbian"));
-        assert_eq!(normalize_language(Some("Hun")).as_deref(), Some("Hungarian"));
+        assert_eq!(
+            normalize_language(Some("Hun")).as_deref(),
+            Some("Hungarian")
+        );
         assert_eq!(normalize_language(Some("Fin")).as_deref(), Some("Finnish"));
         assert_eq!(normalize_language(Some("Cze")).as_deref(), Some("Czech"));
         assert_eq!(normalize_language(Some("Rum")).as_deref(), Some("Romanian"));

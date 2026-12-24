@@ -1,9 +1,10 @@
 use crate::user_db::UserDb;
 use archive_core::paths::AppPaths;
 use serde::Serialize;
-use std::fs;
+use std::fs::{self, FileTimes, OpenOptions};
 use std::path::Path;
-use std::sync::{Mutex, RwLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Instant, SystemTime};
 
 pub const DEFAULT_COVERS_CACHE_MB: i64 = 250;
@@ -52,7 +53,8 @@ pub enum ClearTarget {
 
 struct PruneKindState {
     writes: usize,
-    last_prune_at: Option<Instant>,
+    last_prune_at: Instant,
+    in_progress: Arc<AtomicBool>,
 }
 
 pub struct CacheManager {
@@ -63,21 +65,29 @@ pub struct CacheManager {
 
 impl CacheManager {
     pub fn new() -> Self {
+        let now = Instant::now();
         Self {
             prune_covers: Mutex::new(PruneKindState {
                 writes: 0,
-                last_prune_at: None,
+                last_prune_at: now,
+                in_progress: Arc::new(AtomicBool::new(false)),
             }),
             prune_pages: Mutex::new(PruneKindState {
                 writes: 0,
-                last_prune_at: None,
+                last_prune_at: now,
+                in_progress: Arc::new(AtomicBool::new(false)),
             }),
             cached_settings: RwLock::new(None),
         }
     }
 
     pub fn get_cache_settings(&self, user_db: &UserDb) -> CacheSettings {
-        if let Some(cached) = self.cached_settings.read().unwrap().as_ref() {
+        if let Some(cached) = self
+            .cached_settings
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
             return cached.clone();
         }
         let covers = user_db
@@ -94,7 +104,10 @@ impl CacheManager {
             covers_limit_mb: covers,
             pages_limit_mb: pages,
         };
-        *self.cached_settings.write().unwrap() = Some(settings.clone());
+        *self
+            .cached_settings
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some(settings.clone());
         settings
     }
 
@@ -104,7 +117,7 @@ impl CacheManager {
         paths: &AppPaths,
         covers_limit_mb: Option<f64>,
         pages_limit_mb: Option<f64>,
-    ) -> CacheSettings {
+    ) -> Result<CacheSettings, String> {
         let current = self.get_cache_settings(user_db);
         let next = CacheSettings {
             covers_limit_mb: covers_limit_mb
@@ -114,11 +127,14 @@ impl CacheManager {
                 .map(|v| clamp_limit_mb(v, current.pages_limit_mb))
                 .unwrap_or(current.pages_limit_mb),
         };
-        user_db.set_app_setting(KEY_COVERS_LIMIT_MB, &next.covers_limit_mb.to_string());
-        user_db.set_app_setting(KEY_PAGES_LIMIT_MB, &next.pages_limit_mb.to_string());
-        *self.cached_settings.write().unwrap() = Some(next.clone());
+        user_db.set_app_setting(KEY_COVERS_LIMIT_MB, &next.covers_limit_mb.to_string())?;
+        user_db.set_app_setting(KEY_PAGES_LIMIT_MB, &next.pages_limit_mb.to_string())?;
+        *self
+            .cached_settings
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some(next.clone());
         self.enforce_cache_limits(user_db, paths);
-        next
+        Ok(next)
     }
 
     pub fn get_cache_stats(&self, paths: &AppPaths) -> CacheStats {
@@ -146,8 +162,15 @@ impl CacheManager {
     }
 
     pub fn maybe_prune_async(&self, kind: CacheKind, user_db: &UserDb, paths: &AppPaths) {
-        if let Some((dir, max_bytes)) = self.next_prune_target(kind, user_db, paths) {
+        if let Some((dir, max_bytes, flag)) = self.next_prune_target(kind, user_db, paths) {
             tokio::task::spawn_blocking(move || {
+                struct ResetFlag(Arc<AtomicBool>);
+                impl Drop for ResetFlag {
+                    fn drop(&mut self) {
+                        self.0.store(false, Ordering::Release);
+                    }
+                }
+                let _reset = ResetFlag(flag);
                 prune_dir_to_limit(&dir, max_bytes);
             });
         }
@@ -158,38 +181,39 @@ impl CacheManager {
         kind: CacheKind,
         user_db: &UserDb,
         paths: &AppPaths,
-    ) -> Option<(std::path::PathBuf, u64)> {
-        let should_run = {
+    ) -> Option<(std::path::PathBuf, u64, Arc<AtomicBool>)> {
+        let flag = {
             let mut state = match kind {
-                CacheKind::Covers => self.prune_covers.lock().unwrap(),
-                CacheKind::Pages => self.prune_pages.lock().unwrap(),
+                CacheKind::Covers => self.prune_covers.lock().unwrap_or_else(|e| e.into_inner()),
+                CacheKind::Pages => self.prune_pages.lock().unwrap_or_else(|e| e.into_inner()),
             };
             state.writes += 1;
-            let elapsed_ok = state
-                .last_prune_at
-                .is_none_or(|t| t.elapsed().as_secs() >= 30);
-            if state.writes >= 25 || elapsed_ok {
+            let elapsed_ok = state.last_prune_at.elapsed().as_secs() >= 30;
+            if (state.writes >= 25 || elapsed_ok)
+                && state
+                    .in_progress
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+            {
                 state.writes = 0;
-                state.last_prune_at = Some(Instant::now());
-                true
+                state.last_prune_at = Instant::now();
+                Arc::clone(&state.in_progress)
             } else {
-                false
+                return None;
             }
         };
-
-        if !should_run {
-            return None;
-        }
 
         let settings = self.get_cache_settings(user_db);
         match kind {
             CacheKind::Covers => Some((
                 paths.cache_covers_dir.clone(),
                 (settings.covers_limit_mb.max(0) as u64) * 1024 * 1024,
+                flag,
             )),
             CacheKind::Pages => Some((
                 paths.cache_pages_dir.clone(),
                 (settings.pages_limit_mb.max(0) as u64) * 1024 * 1024,
+                flag,
             )),
         }
     }
@@ -249,12 +273,17 @@ pub fn get_dir_stats(dir: &Path) -> CacheDirStats {
     }
 }
 
+fn set_modified_time(file_path: &Path, time: SystemTime) -> std::io::Result<()> {
+    let file = OpenOptions::new().write(true).open(file_path)?;
+    file.set_times(FileTimes::new().set_modified(time))
+}
+
 pub fn touch_cache_file(file_path: &Path) {
     if let Ok(meta) = fs::metadata(file_path) {
         if let Ok(modified) = meta.modified() {
             if let Ok(age) = SystemTime::now().duration_since(modified) {
                 if age.as_secs() > 60 {
-                    let _ = filetime::set_file_mtime(file_path, filetime::FileTime::now());
+                    let _ = set_modified_time(file_path, SystemTime::now());
                 }
             }
         }
@@ -332,8 +361,8 @@ mod tests {
     fn create_file_with_mtime(dir: &Path, name: &str, size: usize, secs_since_epoch: u64) {
         let p = dir.join(name);
         fs::write(&p, vec![0x61u8; size]).unwrap();
-        let ft = filetime::FileTime::from_unix_time(secs_since_epoch as i64, 0);
-        filetime::set_file_mtime(&p, ft).unwrap();
+        let target = SystemTime::UNIX_EPOCH + Duration::from_secs(secs_since_epoch);
+        set_modified_time(&p, target).unwrap();
     }
 
     fn temp_dir(prefix: &str) -> std::path::PathBuf {
