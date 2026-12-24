@@ -96,7 +96,10 @@ jobs:
         if: needs.prepare-release.outputs.bumped == 'true'
         env:
           TARGET_VERSION: ${{ needs.prepare-release.outputs.version }}
-        run: node scripts/bump-version.mjs "$env:TARGET_VERSION" --no-git
+        run: |
+          cargo fetch --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/bump-version.mjs "$env:TARGET_VERSION" --no-git
 
       - name: Install, test & build client
         run: |
