@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test-and-build:
+  test-and-build-windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -26,6 +26,8 @@ jobs:
           cache-dependency-path: 'client/package-lock.json'
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2
 
@@ -35,13 +37,35 @@ jobs:
       - name: Verify version sync
         run: node scripts/bump-version.mjs --check
 
-      - name: Typecheck & build client
+      - name: Lint, typecheck, test & build client
         run: |
+          npm --prefix client run lint
           npm --prefix client run typecheck
+          npm --prefix client run test
           npm --prefix client run build
+
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Run Rust workspace tests
         run: cargo test --workspace
 
-      - name: Check Rust workspace
-        run: cargo check --workspace
+  test-core-and-builder-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Clippy core & builder
+        run: cargo clippy -p archive-core -p archive-builder --all-targets -- -D warnings
+
+      - name: Test core & builder
+        run: cargo test -p archive-core -p archive-builder

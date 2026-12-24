@@ -14,11 +14,15 @@ src-tauri/gen/schemas/
 # Android Signing & Packages
 *.keystore
 *.jks
+*.p12
+*.pem
+*.key
 *.apk
 *.aab
 
 # Local Data & Environment
 data/
+scratch/
 .env
 .env.local
 .env.*.local

@@ -26,11 +26,11 @@ concurrency:
 jobs:
   prepare-release:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     outputs:
       tag: ${{ steps.version.outputs.tag }}
       ref: ${{ steps.version.outputs.ref }}
+      bumped: ${{ steps.version.outputs.bumped }}
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -45,21 +45,33 @@ jobs:
 
       - name: Prepare or verify release version
         id: version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_SHA_VAL: ${{ github.sha }}
+          BUMP_LEVEL: ${{ inputs.bump }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "$GITHUB_REF_NAME" != "main" ]; then
+              echo "workflow_dispatch releases must be run from main (got '$GITHUB_REF_NAME')."
+              exit 1
+            fi
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             cargo fetch --locked
-            node scripts/bump-version.mjs "${{ inputs.bump }}"
-            NEW_TAG=$(git describe --tags --exact-match HEAD)
-            NEW_REF=$(git rev-parse HEAD)
-            git push origin HEAD:main "refs/tags/$NEW_TAG" --follow-tags
+            node scripts/bump-version.mjs "$BUMP_LEVEL" --no-git
+            NEW_VERSION=$(node -p "JSON.parse(require('fs').readFileSync('package.json','utf8')).version")
+            NEW_TAG="v$NEW_VERSION"
             echo "tag=$NEW_TAG" >> "$GITHUB_OUTPUT"
-            echo "ref=$NEW_REF" >> "$GITHUB_OUTPUT"
+            echo "version=$NEW_VERSION" >> "$GITHUB_OUTPUT"
+            echo "ref=$GITHUB_SHA_VAL" >> "$GITHUB_OUTPUT"
+            echo "bumped=true" >> "$GITHUB_OUTPUT"
           else
-            node scripts/bump-version.mjs --check "${{ github.ref_name }}"
-            echo "tag=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
-            echo "ref=${{ github.sha }}" >> "$GITHUB_OUTPUT"
+            node scripts/bump-version.mjs --check "$GITHUB_REF_NAME"
+            echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+            echo "ref=$GITHUB_SHA_VAL" >> "$GITHUB_OUTPUT"
+            echo "bumped=false" >> "$GITHUB_OUTPUT"
           fi
 
   build-windows-portable:
@@ -80,9 +92,18 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Install & build client
+      - name: Apply release version bump (when dispatched)
+        if: needs.prepare-release.outputs.bumped == 'true'
+        env:
+          TARGET_VERSION: ${{ needs.prepare-release.outputs.version }}
+        run: node scripts/bump-version.mjs "$env:TARGET_VERSION" --no-git
+
+      - name: Install, test & build client
         run: |
           npm --prefix client ci
+          npm --prefix client run lint
+          npm --prefix client run typecheck
+          npm --prefix client run test
           npm --prefix client run build
 
       - name: Run Rust workspace tests
@@ -108,8 +129,7 @@ jobs:
             "2. Everything is 100% portable: your catalog database, reading progress,"
             "   cached covers/pages, and WebView2 profile are stored in the data/"
             "   folder right next to ArchiveReader.exe."
-            "3. On first launch, open Catalog -> Check for Update -> Download & Update"
-            "   to pull the latest magazine catalog."
+            "3. On first launch, open Settings -> Catalog to install catalog packs."
           ) -join "`r`n" | Set-Content -Path "$stage/README.txt" -Encoding UTF8
 
           Compress-Archive -Path "$stage/*" -DestinationPath "ArchiveReader-windows-x64-portable.zip" -Force
@@ -132,7 +152,7 @@ jobs:
         with:
           node-version: 24
           cache: 'npm'
-          cache-dependency-path: 'client/package-lock.json'
+          cache-dependency-path: 'package-lock.json'
 
       - uses: actions/setup-java@v4
         with:
@@ -195,24 +215,64 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: Verify Android signing secrets
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          missing=0
+          for var in KEYSTORE_B64 KEYSTORE_PASS KEY_ALIAS KEY_PASS; do
+            if [ -z "${!var}" ]; then
+              echo "Missing required secret mapped to $var"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            echo "Refusing to fall back to an ephemeral keystore for release APK signing."
+            exit 1
+          fi
+
       - name: Set Android SDK & NDK environment
         run: |
           ANDROID_HOME="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ -z "$ANDROID_HOME" ] || [ ! -d "$ANDROID_HOME/ndk" ]; then
+            echo "ANDROID_HOME or NDK directory missing"
+            exit 1
+          fi
           NDK_VERSION=$(ls "$ANDROID_HOME/ndk" | sort -V | tail -n 1)
+          if [ -z "$NDK_VERSION" ]; then
+            echo "Could not detect installed Android NDK version"
+            exit 1
+          fi
           echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
           echo "NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
 
-      - name: Install & build client
+      - name: Apply release version bump (when dispatched)
+        if: needs.prepare-release.outputs.bumped == 'true'
+        env:
+          TARGET_VERSION: ${{ needs.prepare-release.outputs.version }}
         run: |
+          cargo fetch --locked
+          node scripts/bump-version.mjs "$TARGET_VERSION" --no-git
+
+      - name: Install root CLI & build client
+        run: |
+          npm ci
           npm --prefix client ci
           npm --prefix client run build
-          npm install --no-save @tauri-apps/cli@2
 
       - name: Enable cdylib for Android
-        run: sed -i 's/crate-type = \["rlib"\]/crate-type = ["staticlib", "cdylib", "rlib"]/' src-tauri/Cargo.toml
+        run: |
+          sed -i 's/crate-type = \["rlib"\]/crate-type = ["staticlib", "cdylib", "rlib"]/' src-tauri/Cargo.toml
+          if ! grep -q 'crate-type = \["staticlib", "cdylib", "rlib"\]' src-tauri/Cargo.toml; then
+            echo "Failed to update crate-type in src-tauri/Cargo.toml"
+            exit 1
+          fi
 
       - name: Initialize Tauri Android project
-        run: npm run tauri -- android init --ci
+        run: npx tauri android init --ci
 
       - name: Allow loopback HTTP in AndroidManifest
         run: |
@@ -246,7 +306,7 @@ jobs:
       - name: Build Android APK (aarch64)
         run: |
           for attempt in 1 2; do
-            if npm run tauri -- android build --ci --apk --target aarch64 --verbose; then
+            if npx tauri android build --ci --apk --target aarch64 --verbose; then
               exit 0
             fi
             if [ "$attempt" -lt 2 ]; then
@@ -277,35 +337,24 @@ jobs:
           echo "Found release APK: $RAW_APK"
 
           BUILD_TOOLS=$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -n 1)
+          if [ -z "$BUILD_TOOLS" ]; then
+            echo "Could not detect installed Android build-tools version"
+            exit 1
+          fi
           ZIPALIGN="$ANDROID_HOME/build-tools/$BUILD_TOOLS/zipalign"
           APKSIGNER="$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner"
 
           "$ZIPALIGN" -f -p 4 "$RAW_APK" aligned.apk
 
-          if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > release.keystore
-            "$APKSIGNER" sign \
-              --ks release.keystore \
-              --ks-pass "pass:$KEYSTORE_PASS" \
-              --ks-key-alias "$KEY_ALIAS" \
-              --key-pass "pass:$KEY_PASS" \
-              --out ArchiveReader-android-arm64.apk \
-              aligned.apk
-          else
-            keytool -genkeypair -v \
-              -keystore temp-release.keystore \
-              -alias archivereader \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -storepass android -keypass android \
-              -dname "CN=ArchiveReader, O=ArchiveReader, C=US"
-            "$APKSIGNER" sign \
-              --ks temp-release.keystore \
-              --ks-pass pass:android \
-              --ks-key-alias archivereader \
-              --key-pass pass:android \
-              --out ArchiveReader-android-arm64.apk \
-              aligned.apk
-          fi
+          trap 'rm -f release.keystore aligned.apk' EXIT
+          echo "$KEYSTORE_B64" | base64 -d > release.keystore
+          "$APKSIGNER" sign \
+            --ks release.keystore \
+            --ks-pass "env:KEYSTORE_PASS" \
+            --ks-key-alias "$KEY_ALIAS" \
+            --key-pass "env:KEY_PASS" \
+            --out ArchiveReader-android-arm64.apk \
+            aligned.apk
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
@@ -320,20 +369,61 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        if: needs.prepare-release.outputs.bumped == 'true'
+        with:
+          ref: ${{ needs.prepare-release.outputs.ref }}
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        if: needs.prepare-release.outputs.bumped == 'true'
+        with:
+          node-version: 24
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: needs.prepare-release.outputs.bumped == 'true'
+
       - uses: actions/download-artifact@v4
         with:
           path: release-assets
 
-      - name: Publish GitHub Release
+      - name: Commit & push version tag (after successful builds)
+        if: needs.prepare-release.outputs.bumped == 'true'
+        env:
+          TARGET_VERSION: ${{ needs.prepare-release.outputs.version }}
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          cargo fetch --locked
+          node scripts/bump-version.mjs "$TARGET_VERSION"
+          git push origin HEAD:main "refs/tags/$TAG" --follow-tags
+
+      - name: Generate SHA256SUMS.txt & publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.prepare-release.outputs.tag }}
         run: |
-          TAG="${{ needs.prepare-release.outputs.tag }}"
-          WIN_ZIP="release-assets/ArchiveReader-windows-x64-portable/ArchiveReader-windows-x64-portable.zip"
-          APK="release-assets/ArchiveReader-android-arm64/ArchiveReader-android-arm64.apk"
+          mkdir -p publish-stage
+          cp release-assets/ArchiveReader-windows-x64-portable/ArchiveReader-windows-x64-portable.zip publish-stage/
+          cp release-assets/ArchiveReader-android-arm64/ArchiveReader-android-arm64.apk publish-stage/
+          (
+            cd publish-stage
+            sha256sum ArchiveReader-windows-x64-portable.zip ArchiveReader-android-arm64.apk > SHA256SUMS.txt
+          )
+          cat publish-stage/SHA256SUMS.txt
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$WIN_ZIP" "$APK" --clobber
+            gh release upload "$TAG" \
+              publish-stage/ArchiveReader-windows-x64-portable.zip \
+              publish-stage/ArchiveReader-android-arm64.apk \
+              publish-stage/SHA256SUMS.txt \
+              --clobber
           else
-            gh release create "$TAG" "$WIN_ZIP" "$APK" --title "$TAG" --generate-notes
+            gh release create "$TAG" \
+              publish-stage/ArchiveReader-windows-x64-portable.zip \
+              publish-stage/ArchiveReader-android-arm64.apk \
+              publish-stage/SHA256SUMS.txt \
+              --title "$TAG" \
+              --generate-notes
           fi

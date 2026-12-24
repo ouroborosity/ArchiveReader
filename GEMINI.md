@@ -7,9 +7,9 @@ ArchiveReader is a cross-platform (portable Windows x64 + Android arm64) Interne
 
 Workspace Layout
 
-• crates/core/ (archive-core): Shared domain types (types.rs), portable path resolution (paths.rs), ISO/MARC language normalization (language.rs), and retry/semaphore primitives (rate_limit.rs).
-• crates/builder/ (archive-builder): CLI catalog scraper (scrape.rs), metadata/date/volume parser (parser.rs), magazine_packs sub-book unpacker (unpack.rs), SQLite catalog builder (catalog_db.rs), and .db.gz + manifest exporter (export.rs).
-• src-tauri/ (archive-reader): Tauri v2 desktop/mobile entrypoints (lib.rs), embedded Axum HTTP router (api.rs), read-only catalog.db reader (catalog_reader.rs), atomic catalog snapshot updater (catalog_updater.rs), read-write user.db store (user_db.rs), chronological/sequential shelf builder (timeline.rs), and disk/IIIF/Wikipedia services (services/).
+• crates/core/ (archive-core): Shared domain types (types.rs), Schema v3 DDL & helpers (schema.rs), portable path resolution (paths.rs), ISO/MARC language normalization (language.rs), and retry/semaphore primitives (rate_limit.rs).
+• crates/builder/ (archive-builder): clap CLI catalog scraper (scrape.rs), metadata/date/volume parser (parser.rs), magazine_packs sub-book unpacker (unpack.rs), precompiled classifier (classify.rs), SQLite catalog builder (catalog_db.rs), and streaming v3 .db.gz + manifest exporter (export.rs).
+• src-tauri/ (archive-reader): Tauri v2 desktop/mobile entrypoints (lib.rs), modular embedded Axum HTTP router (api/{mod,middleware,catalog,series,reader,settings,static_files}.rs), read-only Schema v3 catalog reader (catalog_reader.rs), atomic catalog snapshot updater (catalog_updater.rs), read-write user.db store (user_db.rs), chronological/sequential shelf builder (timeline.rs), and disk/IIIF/Wikipedia/updater services (services/).
 • client/: React 19 SPA compiled to client/dist/ and embedded into the Rust binary via rust-embed.
 • scripts/bump-version.mjs: Synchronizes SemVer across Cargo.toml, Cargo.lock, src-tauri/tauri.conf.json, package.json, package-lock.json, client/package.json, and client/package-lock.json.
 
@@ -46,7 +46,7 @@ Core Architectural Invariants
 Pre-Commit Audit & Verification Protocol
 
 Before concluding any task, modifying workflows/configs, or marking a feature complete, run a brief self-audit against the invariants above—do not stop at "it compiles":
-1. Run Rust tests: cargo test --workspace
-2. Run frontend typecheck: npm --prefix client run typecheck
+1. Run Rust checks & tests: cargo fmt --all -- --check, cargo clippy --workspace --all-targets -- -D warnings, cargo test --workspace
+2. Run frontend checks & tests: npm --prefix client run typecheck, npm --prefix client run lint, npm --prefix client run test, npm --prefix client run build
 3. Verify version sync (if any manifest or version file changed): node scripts/bump-version.mjs --check
 4. Report: Summarize modified files, verification results, and any cross-platform or SQLite edge cases checked.

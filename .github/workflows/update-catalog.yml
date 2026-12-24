@@ -60,26 +60,44 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p data
-          if gh release download catalog-latest --pattern "catalog-staging.db.gz" --dir data --clobber; then
-            gunzip -f data/catalog-staging.db.gz
-          else
-            echo "No prior catalog-staging.db.gz found on catalog-latest; starting with a fresh full scrape."
+          if ! gh release view catalog-latest >/dev/null 2>&1; then
+            echo "catalog-latest release does not exist yet; starting with a fresh full scrape."
+            exit 0
           fi
+          ASSETS_LIST=$(gh release view catalog-latest --json assets -q '.assets[].name')
+          if ! echo "$ASSETS_LIST" | grep -qx 'catalog-staging.db.gz'; then
+            echo "No prior catalog-staging.db.gz asset on catalog-latest; starting with a fresh full scrape."
+            exit 0
+          fi
+          for attempt in 1 2 3; do
+            if gh release download catalog-latest --pattern "catalog-staging.db.gz" --dir data --clobber; then
+              gunzip -f data/catalog-staging.db.gz
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "Download failed (attempt $attempt); retrying in 15s..."
+              sleep 15
+            fi
+          done
+          echo "Failed to download existing catalog-staging.db.gz after 3 attempts; aborting to avoid unintended wipe."
+          exit 1
 
       - name: Sync catalog
         env:
+          EVENT_NAME: ${{ github.event_name }}
+          FULL_REBUILD: ${{ inputs.full_rebuild }}
           UNPACK_MAX_MINUTES: ${{ inputs.unpack_max_minutes || '25' }}
           UNPACK_CONCURRENCY: ${{ inputs.unpack_concurrency || '12' }}
         run: |
           df -h / /tmp || true
           free -h || true
-          if [ "${{ inputs.full_rebuild }}" = "true" ]; then
-            ./target/release/archive-builder sync --full --reset --max-minutes="${UNPACK_MAX_MINUTES}" --concurrency="${UNPACK_CONCURRENCY}"
-          elif [ "${{ github.event_name }}" = "schedule" ] && [ "$(date -u +%-d)" -le 7 ]; then
+          if [ "$FULL_REBUILD" = "true" ]; then
+            ./target/release/archive-builder sync --full --reset --no-compact --max-minutes="${UNPACK_MAX_MINUTES}" --concurrency="${UNPACK_CONCURRENCY}"
+          elif [ "$EVENT_NAME" = "schedule" ] && [ "$(date -u +%-d)" -le 7 ]; then
             echo "Monthly scheduled prune run (first Sunday of the month): running full sync with --reset against seeded staging catalog."
-            ./target/release/archive-builder sync --full --reset --max-minutes="${UNPACK_MAX_MINUTES}" --concurrency="${UNPACK_CONCURRENCY}"
+            ./target/release/archive-builder sync --full --reset --no-compact --max-minutes="${UNPACK_MAX_MINUTES}" --concurrency="${UNPACK_CONCURRENCY}"
           else
-            ./target/release/archive-builder sync --max-minutes="${UNPACK_MAX_MINUTES}" --concurrency="${UNPACK_CONCURRENCY}"
+            ./target/release/archive-builder sync --no-compact --max-minutes="${UNPACK_MAX_MINUTES}" --concurrency="${UNPACK_CONCURRENCY}"
           fi
           df -h / /tmp || true
           free -h || true
@@ -93,8 +111,10 @@ jobs:
         run: ./target/release/archive-builder reorganize
 
       - name: Export release artifacts
+        env:
+          REPO: ${{ github.repository }}
         run: |
-          ./target/release/archive-builder export --base-url="https://github.com/${{ github.repository }}/releases/download/catalog-latest"
+          ./target/release/archive-builder export --base-url="https://github.com/${REPO}/releases/download/catalog-latest"
           ./target/release/archive-builder status
           ls -lh data/releases/catalog-*.db.gz data/releases/catalog-manifest.json
 
@@ -108,11 +128,23 @@ jobs:
             echo "Expected catalog pack archives and catalog-manifest.json in data/releases/"
             exit 1
           fi
-          NOTES="Automated v2 multi-pack catalog snapshot updated on $(date -u +%Y-%m-%d)."
+          NOTES="Automated v3 multi-pack catalog snapshot updated on $(date -u +%Y-%m-%d)."
           if gh release view catalog-latest >/dev/null 2>&1; then
             gh release upload catalog-latest "${ASSETS[@]}" --clobber
             gh release edit catalog-latest --notes "$NOTES"
-            gh release delete-asset catalog-latest catalog.db.gz --yes || true
+            # Prune obsolete catalog-*.db.gz assets no longer produced by this export.
+            LOCAL_NAMES=$(printf '%s\n' "${ASSETS[@]##*/}")
+            EXISTING_ASSETS=$(gh release view catalog-latest --json assets -q '.assets[].name')
+            while IFS= read -r asset_name; do
+              case "$asset_name" in
+                catalog.db.gz|catalog-*.db.gz)
+                  if ! echo "$LOCAL_NAMES" | grep -qx "$asset_name"; then
+                    echo "Removing obsolete release asset: $asset_name"
+                    gh release delete-asset catalog-latest "$asset_name" --yes || true
+                  fi
+                  ;;
+              esac
+            done <<< "$EXISTING_ASSETS"
           else
             gh release create catalog-latest "${ASSETS[@]}" --title "Catalog Latest" --notes "$NOTES" --latest=false
           fi
