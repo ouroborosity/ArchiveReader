@@ -531,7 +531,10 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
   const handleStageTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
     lastTouchTimeRef.current = Date.now();
     if (e.touches.length === 2) {
-      const dist = getTouchDist(e.touches[0], e.touches[1]);
+      const t0 = e.touches[0];
+      const t1 = e.touches[1];
+      if (!t0 || !t1) return;
+      const dist = getTouchDist(t0, t1);
       touchStateRef.current = {
         ...touchStateRef.current,
         mode: 'pinch',
@@ -547,6 +550,7 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
 
     if (e.touches.length === 1) {
       const t = e.touches[0];
+      if (!t) return;
       touchStateRef.current = {
         mode: zoom > 1.05 ? 'pan' : 'swipe',
         startX: t.clientX,
@@ -569,7 +573,10 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
   const handleStageTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
     const state = touchStateRef.current;
     if (e.touches.length === 2 && state.mode === 'pinch') {
-      const dist = getTouchDist(e.touches[0], e.touches[1]);
+      const t0 = e.touches[0];
+      const t1 = e.touches[1];
+      if (!t0 || !t1) return;
+      const dist = getTouchDist(t0, t1);
       const nextZoom = Number(
         Math.min(3, Math.max(1, state.pinchStartZoom * (dist / state.pinchStartDist))).toFixed(2)
       );
@@ -583,6 +590,7 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
 
     if (e.touches.length === 1) {
       const t = e.touches[0];
+      if (!t) return;
       const dx = t.clientX - state.startX;
       const dy = t.clientY - state.startY;
       if (Math.hypot(dx, dy) >= 10) {
@@ -956,7 +964,7 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
               <div className="flex flex-col items-center gap-3 text-center text-zinc-400">
                 <Loader2 className="h-6 w-6 animate-spin text-amber-400" />
                 <span className="text-xs">
-                  Loading {visiblePages.length > 1 ? `pages ${visiblePages[0] + 1}–${visiblePages[visiblePages.length - 1] + 1}` : `page ${(visiblePages[0] ?? currentPage) + 1}`}...
+                  Loading {visiblePages.length > 1 ? `pages ${(visiblePages[0] ?? 0) + 1}–${(visiblePages[visiblePages.length - 1] ?? 0) + 1}` : `page ${(visiblePages[0] ?? currentPage) + 1}`}...
                 </span>
               </div>
             ) : (

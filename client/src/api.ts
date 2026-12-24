@@ -9,6 +9,8 @@ export type Cadence =
   | 'annual'
   | 'sequential';
 export type TimelineMode = 'auto' | 'calendar' | 'sequential';
+export type ReaderViewMode = 'spread' | 'single' | 'scroll';
+export type ReadingDirection = 'ltr' | 'rtl';
 
 export interface WikiFacts {
   publisher?: string[];
@@ -76,6 +78,9 @@ export interface Series {
   content_type?: string | null;
   categories?: string | null;
   tags?: string | null;
+  country?: string | null;
+  language?: string | null;
+  publisher?: string | null;
 }
 
 export interface Issue {
@@ -179,7 +184,15 @@ export type SequentialSlot =
 
 export interface SeriesTimeline {
   effectiveMode: 'calendar' | 'sequential';
-  effectiveCadence: 'daily' | 'weekly' | 'biweekly' | 'monthly' | 'bimonthly' | 'quarterly' | 'annual' | 'sequential';
+  effectiveCadence:
+    | 'daily'
+    | 'weekly'
+    | 'biweekly'
+    | 'monthly'
+    | 'bimonthly'
+    | 'quarterly'
+    | 'annual'
+    | 'sequential';
   totalIssues: number;
   visibleIssues: number;
   restrictedCount: number;
@@ -189,21 +202,10 @@ export interface SeriesTimeline {
   unmatched: Issue[];
 }
 
-export interface DiscoveredMagazine {
-  id: string;
-  name: string;
-  issueCount: number;
-  firstYear: number | null;
-  lastYear: number | null;
-  coverIdentifier: string | null;
-  sampleTitles: string[];
-  source: 'local' | 'archive';
-}
-
 export interface FeaturedMagazine {
   id: string;
   name: string;
-  collectionId: string;
+  collectionId?: string;
   tagline: string;
   yearsHint: string;
   imported: boolean;
@@ -268,7 +270,6 @@ export interface CatalogStatus {
   available: boolean;
   version: string | null;
   builtAt: number | null;
-  lastFullSyncDate: string | null;
   issueCount: number;
   seriesCount: number;
   seriesCountOver5: number;
@@ -322,11 +323,18 @@ export interface CacheStats {
 
 export type HomeSort = 'popular' | 'issues' | 'name' | 'year';
 
+export interface ReaderPrefs {
+  viewMode?: ReaderViewMode;
+  coverOffset?: boolean;
+  readingDirection?: ReadingDirection;
+}
+
 export interface UiPreferences {
   homeSort?: HomeSort;
-  homePack?: string;
+  homePack?: string | null;
   homeFilters?: SearchFilters;
   showGaps?: boolean;
+  readerPrefs?: ReaderPrefs;
 }
 
 export interface AppSettingsResponse {
@@ -350,6 +358,13 @@ export interface AppUpdateInfo {
   cached?: boolean;
 }
 
+export interface SeriesListResponse {
+  series: Series[];
+  totalCount: number;
+  hasMore: boolean;
+  issues: IssueSearchHit[];
+}
+
 export function coverUrl(identifier: string): string {
   const base = `/api/img/${encodeURIComponent(identifier)}`;
   return identifier.includes('/') ? `${base}?v=2` : base;
@@ -371,13 +386,26 @@ export class ApiError extends Error {
   }
 }
 
-async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
+export async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const method = (init?.method ?? 'GET').toUpperCase();
+  const hasBody = init?.body !== undefined && init?.body !== null;
+  const headers: Record<string, string> = {};
+  if (hasBody) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (method !== 'GET' && method !== 'HEAD') {
+    headers['X-ArchiveReader-Client'] = '1';
+  }
+  const mergedHeaders = new Headers(headers);
+  if (init?.headers) {
+    new Headers(init.headers).forEach((value, key) => {
+      mergedHeaders.set(key, value);
+    });
+  }
+
   const res = await fetch(url, {
     ...init,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(init?.headers ?? {}),
-    },
+    headers: mergedHeaders,
   });
   const text = await res.text();
   let data: Record<string, unknown> = {};
@@ -418,66 +446,81 @@ function buildFilterParams(base: Record<string, string>, filters?: SearchFilters
 }
 
 export const api = {
-  getFeatured: () => apiJson<{ featured: FeaturedMagazine[] }>('/api/featured'),
-  getFilters: (pack?: string) => {
+  getFeatured: (signal?: AbortSignal) =>
+    apiJson<{ featured: FeaturedMagazine[] }>('/api/featured', { signal }),
+  getFilters: (pack?: string, signal?: AbortSignal) => {
     const qs = pack ? `?pack=${encodeURIComponent(pack)}` : '';
-    return apiJson<AvailableFilters>(`/api/filters${qs}`);
+    return apiJson<AvailableFilters>(`/api/filters${qs}`, { signal });
   },
-  getSmartShelves: () => apiJson<{ shelves: SmartShelf[] }>('/api/shelves'),
-  saveSmartShelf: (body: { id?: string; name: string; query: string; sort: HomeSort; filters: SearchFilters }) =>
+  getSmartShelves: (signal?: AbortSignal) =>
+    apiJson<{ shelves: SmartShelf[] }>('/api/shelves', { signal }),
+  saveSmartShelf: (
+    body: { id?: string; name: string; query: string; sort: HomeSort; filters: SearchFilters },
+    signal?: AbortSignal
+  ) =>
     apiJson<{ shelf: SmartShelf }>('/api/shelves', {
       method: 'POST',
       body: JSON.stringify(body),
+      signal,
     }),
-  deleteSmartShelf: (id: string) =>
+  deleteSmartShelf: (id: string, signal?: AbortSignal) =>
     apiJson<{ deleted: boolean }>(`/api/shelves/${encodeURIComponent(id)}`, {
       method: 'DELETE',
+      signal,
     }),
-  getSeriesList: (q = '', sort: 'popular' | 'name' | 'issues' | 'year' = 'popular', filters?: SearchFilters) =>
-    apiJson<{ series: Series[]; issues: IssueSearchHit[] }>(
-      `/api/series?${buildFilterParams({ q, sort }, filters)}`
-    ),
-  getSeriesDetail: (id: string, hideRestricted = false, nameHint?: string) => {
+  getSeriesList: (
+    q = '',
+    sort: HomeSort = 'popular',
+    filters?: SearchFilters,
+    opts?: { limit?: number; offset?: number; signal?: AbortSignal }
+  ) => {
+    const base: Record<string, string> = { q, sort };
+    if (opts?.limit !== undefined) base.limit = String(opts.limit);
+    if (opts?.offset !== undefined) base.offset = String(opts.offset);
+    return apiJson<SeriesListResponse>(`/api/series?${buildFilterParams(base, filters)}`, {
+      signal: opts?.signal,
+    });
+  },
+  getSeriesDetail: (
+    id: string,
+    hideRestricted = false,
+    nameHint?: string,
+    signal?: AbortSignal
+  ) => {
     const qs = new URLSearchParams({ hideRestricted: hideRestricted ? '1' : '0' });
     if (nameHint) qs.set('name', nameHint);
     return apiJson<{
       series: Series;
       timeline: SeriesTimeline;
       progressMap: Record<string, { currentPage: number; totalPages: number }>;
-    }>(`/api/series/${encodeURIComponent(id)}?${qs.toString()}`);
+    }>(`/api/series/${encodeURIComponent(id)}?${qs.toString()}`, { signal });
   },
-  discoverMagazines: (q: string, filters?: SearchFilters) =>
-    apiJson<{ magazines: DiscoveredMagazine[]; totalIssuesMatched: number }>(
-      `/api/discover?${buildFilterParams({ q }, filters)}`
-    ),
-  loadMagazine: (id: string, name?: string) =>
-    apiJson<{ seriesId: string; importedCount: number }>(
-      `/api/series/${encodeURIComponent(id)}/load`,
-      { method: 'POST', body: JSON.stringify({ name }) }
-    ),
-  reorganizeCatalog: () =>
-    apiJson<{ reorganizedIssues: number; seriesCount: number }>('/api/catalog/reorganize', {
-      method: 'POST',
-    }),
-  compactDatabase: () =>
-    apiJson<{ dbBytes: number; walBytes: number; totalBytes: number }>('/api/catalog/compact', {
-      method: 'POST',
-    }),
-  getSeriesGuide: (id: string) =>
-    apiJson<{ series: Series }>(`/api/series/${encodeURIComponent(id)}/guide`),
-  updateSeriesSettings: (id: string, patch: { name?: string; cadence?: Cadence; timeline_mode?: TimelineMode }) =>
+  getSeriesGuide: (id: string, signal?: AbortSignal) =>
+    apiJson<{ series: Series }>(`/api/series/${encodeURIComponent(id)}/guide`, { signal }),
+  updateSeriesSettings: (
+    id: string,
+    patch: { name?: string; cadence?: Cadence; timeline_mode?: TimelineMode },
+    signal?: AbortSignal
+  ) =>
     apiJson<{ series: Series }>(`/api/series/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify(patch),
+      signal,
     }),
-  searchWiki: (seriesId: string, q: string) =>
+  searchWiki: (seriesId: string, q: string, signal?: AbortSignal) =>
     apiJson<{ candidates: Array<{ title: string; snippet: string }> }>(
-      `/api/series/${encodeURIComponent(seriesId)}/wiki/search?q=${encodeURIComponent(q)}`
+      `/api/series/${encodeURIComponent(seriesId)}/wiki/search?q=${encodeURIComponent(q)}`,
+      { signal }
     ),
-  updateSeriesWiki: (seriesId: string, body: { action: 'assign' | 'unlink' | 'refresh'; title?: string }) =>
+  updateSeriesWiki: (
+    seriesId: string,
+    body: { action: 'assign' | 'unlink' | 'refresh'; title?: string },
+    signal?: AbortSignal
+  ) =>
     apiJson<{ series: Series }>(`/api/series/${encodeURIComponent(seriesId)}/wiki`, {
       method: 'PUT',
       body: JSON.stringify(body),
+      signal,
     }),
   updateIssueOverride: (
     identifier: string,
@@ -489,52 +532,49 @@ export const api = {
       issue_number?: number | null;
       is_special?: boolean;
       special_label?: string | null;
-    }
+    },
+    signal?: AbortSignal
   ) =>
     apiJson<{ issue: Issue }>(`/api/issues/${encodeURIComponent(identifier)}`, {
       method: 'PATCH',
       body: JSON.stringify(patch),
+      signal,
     }),
-  getRecentReading: (opts?: { limit?: number; all?: boolean }) => {
-    const qs = opts?.all
-      ? 'all=1'
-      : `limit=${opts?.limit ?? 8}`;
+  getRecentReading: (opts?: { limit?: number; all?: boolean; signal?: AbortSignal }) => {
+    const qs = opts?.all ? 'all=1' : `limit=${opts?.limit ?? 8}`;
     return apiJson<{ recent: RecentReadingItem[]; totalCount: number }>(
-      `/api/reading/recent?${qs}`
+      `/api/reading/recent?${qs}`,
+      { signal: opts?.signal }
     );
   },
-  removeReadingHistoryItem: (identifier: string) =>
+  removeReadingHistoryItem: (identifier: string, signal?: AbortSignal) =>
     apiJson<{ deleted: boolean; totalCount: number }>(
       `/api/reading/${encodeURIComponent(identifier)}`,
-      { method: 'DELETE' }
+      { method: 'DELETE', signal }
     ),
-  clearReadingHistory: () =>
-    apiJson<{ deletedCount: number }>('/api/reading', { method: 'DELETE' }),
-  getCatalogStatus: () => apiJson<CatalogStatus>('/api/catalog/status'),
-  getCatalogPacks: (includeRemote = false) =>
+  clearReadingHistory: (signal?: AbortSignal) =>
+    apiJson<{ deletedCount: number }>('/api/reading', { method: 'DELETE', signal }),
+  getCatalogStatus: (signal?: AbortSignal) =>
+    apiJson<CatalogStatus>('/api/catalog/status', { signal }),
+  getCatalogPacks: (includeRemote = false, signal?: AbortSignal) =>
     apiJson<{
       manifestUrl: string;
       installed: InstalledPackInfo[];
       remote: RemoteCatalogManifest | null;
       packs?: CatalogPackEntry[];
       remoteError?: string;
-    }>(`/api/catalog/packs${includeRemote ? '?remote=1' : ''}`),
-  installCatalogPack: (packId: string, manifestUrl?: string) =>
+    }>(`/api/catalog/packs${includeRemote ? '?remote=1' : ''}`, { signal }),
+  installCatalogPack: (packId: string, manifestUrl?: string, signal?: AbortSignal) =>
     apiJson<{ id: string; version: string; issueCount: number; seriesCount: number }>(
       `/api/catalog/packs/${encodeURIComponent(packId)}/install`,
-      { method: 'POST', body: JSON.stringify({ manifestUrl }) }
+      { method: 'POST', body: JSON.stringify({ manifestUrl }), signal }
     ),
-  removeCatalogPack: (packId: string) =>
+  removeCatalogPack: (packId: string, signal?: AbortSignal) =>
     apiJson<{ id: string; removed: boolean }>(
       `/api/catalog/packs/${encodeURIComponent(packId)}`,
-      { method: 'DELETE' }
+      { method: 'DELETE', signal }
     ),
-  saveCatalogSettings: (manifestUrl: string) =>
-    apiJson<{ manifestUrl: string }>('/api/catalog/settings', {
-      method: 'PUT',
-      body: JSON.stringify({ manifestUrl }),
-    }),
-  checkCatalogUpdate: (manifestUrl?: string) =>
+  checkCatalogUpdate: (manifestUrl?: string, signal?: AbortSignal) =>
     apiJson<{
       manifestUrl: string;
       currentVersion: string | null;
@@ -544,8 +584,9 @@ export const api = {
     }>('/api/catalog/check', {
       method: 'POST',
       body: JSON.stringify({ manifestUrl }),
+      signal,
     }),
-  applyCatalogUpdate: (manifestUrl?: string) =>
+  applyCatalogUpdate: (manifestUrl?: string, signal?: AbortSignal) =>
     apiJson<{
       version: string;
       issueCount: number;
@@ -554,45 +595,53 @@ export const api = {
     }>('/api/catalog/update', {
       method: 'POST',
       body: JSON.stringify({ manifestUrl }),
+      signal,
     }),
-  getAppUpdate: () => apiJson<AppUpdateInfo>('/api/app/update'),
-  checkAppUpdate: (force = false) =>
+  checkAppUpdate: (force = false, signal?: AbortSignal) =>
     apiJson<AppUpdateInfo>('/api/app/update/check', {
       method: 'POST',
       body: JSON.stringify({ force }),
+      signal,
     }),
-  installAppUpdate: () =>
+  installAppUpdate: (signal?: AbortSignal) =>
     apiJson<{ restarting: boolean }>('/api/app/update/install', {
       method: 'POST',
+      signal,
     }),
-  openExternalUrl: (url: string) =>
+  openExternalUrl: (url: string, signal?: AbortSignal) =>
     apiJson<{ opened: boolean }>('/api/app/open-url', {
       method: 'POST',
       body: JSON.stringify({ url }),
+      signal,
     }),
-  getReaderManifest: (identifier: string) =>
+  getReaderManifest: (identifier: string, signal?: AbortSignal) =>
     apiJson<{
       manifest: ReaderManifest;
       issue: Issue | null;
       progress: { currentPage: number; totalPages: number; bookmarks: number[] };
-    }>(`/api/reader/${encodeURIComponent(identifier)}/manifest`),
+    }>(`/api/reader/${encodeURIComponent(identifier)}/manifest`, { signal }),
   saveReaderProgress: (
     identifier: string,
-    body: { currentPage: number; totalPages: number; bookmarks?: number[] }
+    body: { currentPage: number; totalPages: number; bookmarks?: number[] },
+    signal?: AbortSignal
   ) =>
     apiJson<{ progress: { currentPage: number; totalPages: number; bookmarks: number[] } }>(
       `/api/reader/${encodeURIComponent(identifier)}/progress`,
-      { method: 'PUT', body: JSON.stringify(body) }
+      { method: 'PUT', body: JSON.stringify(body), signal }
     ),
-  getSettings: () => apiJson<AppSettingsResponse>('/api/settings'),
-  updateSettings: (body: { cache?: Partial<CacheSettings>; preferences?: Partial<UiPreferences> }) =>
+  getSettings: (signal?: AbortSignal) => apiJson<AppSettingsResponse>('/api/settings', { signal }),
+  updateSettings: (
+    body: { cache?: Partial<CacheSettings>; preferences?: Partial<UiPreferences> },
+    signal?: AbortSignal
+  ) =>
     apiJson<AppSettingsResponse>('/api/settings', {
       method: 'PUT',
       body: JSON.stringify(body),
+      signal,
     }),
-  clearCache: (target: 'covers' | 'pages' | 'manifests' | 'all' = 'all') =>
+  clearCache: (target: 'covers' | 'pages' | 'manifests' | 'all' = 'all', signal?: AbortSignal) =>
     apiJson<{ deletedFiles: number; freedBytes: number; cacheStats: CacheStats }>(
       '/api/settings/cache/clear',
-      { method: 'POST', body: JSON.stringify({ target }) }
+      { method: 'POST', body: JSON.stringify({ target }), signal }
     ),
 };

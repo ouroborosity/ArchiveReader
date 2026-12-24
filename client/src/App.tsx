@@ -83,7 +83,7 @@ export function App() {
         const prefs = res.preferences;
         if (prefs) {
           if (prefs.homeSort) setHomeSort(prefs.homeSort);
-          if (prefs.homePack !== undefined) setHomePack(prefs.homePack);
+          if (prefs.homePack !== undefined) setHomePack(prefs.homePack ?? undefined);
           if (prefs.homeFilters) setHomeFilters(prefs.homeFilters);
           if (typeof prefs.showGaps === 'boolean') setShowGaps(prefs.showGaps);
         }

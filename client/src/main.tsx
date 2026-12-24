@@ -1,4 +1,8 @@
 /// <reference types="vite/client" />
+import '@fontsource-variable/inter';
+import '@fontsource/instrument-serif/400.css';
+import '@fontsource/instrument-serif/400-italic.css';
+import '@fontsource-variable/jetbrains-mono';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import './index.css';
@@ -20,10 +24,28 @@ const isLoopback =
   window.location.hostname === '[::1]' ||
   window.location.hostname === '::1';
 
-if ('serviceWorker' in navigator && import.meta.env.PROD && !isLoopback) {
-  window.addEventListener('load', () => {
-    void navigator.serviceWorker.register('/sw.js').catch(() => {});
-  });
+// One-time defensive cleanup: never leave any legacy Service Worker registered on loopback.
+if ('serviceWorker' in navigator && isLoopback) {
+  void navigator.serviceWorker
+    .getRegistrations()
+    .then((regs) => {
+      for (const reg of regs) {
+        void reg.unregister();
+      }
+    })
+    .catch(() => {});
+  if ('caches' in window) {
+    void caches
+      .keys()
+      .then((keys) => {
+        for (const key of keys) {
+          if (key.startsWith('archivereader-')) {
+            void caches.delete(key);
+          }
+        }
+      })
+      .catch(() => {});
+  }
 }
 
 if (isLoopback) {

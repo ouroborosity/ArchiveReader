@@ -5,6 +5,90 @@ import { BookOpen } from 'lucide-react';
 // per loopback origin so API calls and reader pages always have headroom.
 const MAX_CONCURRENT_COVERS = 3;
 const VISIBILITY_DEBOUNCE_MS = 150;
+const LRU_MAX_ENTRIES = 200;
+
+interface CacheEntry {
+  blobUrl: string;
+  refs: number;
+}
+
+// Bounded, ref-counted LRU cache of cover ObjectURLs so mounted images never
+// get revoked out from under the DOM and off-screen covers are cleanly evicted.
+const blobCache = new Map<string, CacheEntry>();
+
+function evictOverflow() {
+  if (blobCache.size <= LRU_MAX_ENTRIES) return;
+  for (const [key, entry] of blobCache) {
+    if (blobCache.size <= LRU_MAX_ENTRIES) break;
+    if (entry.refs <= 0) {
+      URL.revokeObjectURL(entry.blobUrl);
+      blobCache.delete(key);
+    }
+  }
+}
+
+export function acquireCachedCover(src: string): string | null {
+  const entry = blobCache.get(src);
+  if (!entry) return null;
+  entry.refs += 1;
+  // Refresh LRU recency by reinserting at the end of Map insertion order.
+  blobCache.delete(src);
+  blobCache.set(src, entry);
+  return entry.blobUrl;
+}
+
+export function storeAndAcquireCachedCover(src: string, blobUrl: string): string {
+  const existing = blobCache.get(src);
+  if (existing) {
+    URL.revokeObjectURL(blobUrl);
+    existing.refs += 1;
+    blobCache.delete(src);
+    blobCache.set(src, existing);
+    return existing.blobUrl;
+  }
+  blobCache.set(src, { blobUrl, refs: 1 });
+  evictOverflow();
+  return blobUrl;
+}
+
+export function releaseCachedCover(src: string): void {
+  const entry = blobCache.get(src);
+  if (!entry) return;
+  entry.refs = Math.max(0, entry.refs - 1);
+  evictOverflow();
+}
+
+export function getCoverCacheSizeForTest(): number {
+  return blobCache.size;
+}
+
+export function clearCoverCacheForTest(): void {
+  for (const entry of blobCache.values()) {
+    URL.revokeObjectURL(entry.blobUrl);
+  }
+  blobCache.clear();
+}
+
+// Single shared module-level IntersectionObserver across all mounted covers.
+type VisibilityCallback = (inView: boolean) => void;
+const observerCallbacks = new WeakMap<Element, VisibilityCallback>();
+let sharedObserver: IntersectionObserver | null = null;
+
+function getSharedObserver(): IntersectionObserver | null {
+  if (typeof IntersectionObserver === 'undefined') return null;
+  if (!sharedObserver) {
+    sharedObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          const cb = observerCallbacks.get(entry.target);
+          if (cb) cb(entry.isIntersecting);
+        }
+      },
+      { rootMargin: '200px 0px' }
+    );
+  }
+  return sharedObserver;
+}
 
 interface QueueJob {
   id: number;
@@ -21,8 +105,8 @@ const pendingQueue: QueueJob[] = [];
 function pumpQueue() {
   while (activeCount < MAX_CONCURRENT_COVERS && pendingQueue.length > 0) {
     // Prefer the most recently entered visible cover so wherever scrolling stops loads first.
-    const job = pendingQueue.pop()!;
-    if (job.controller.signal.aborted) {
+    const job = pendingQueue.pop();
+    if (!job || job.controller.signal.aborted) {
       continue;
     }
     activeCount += 1;
@@ -87,8 +171,9 @@ export interface CoverImageProps {
 
 /**
  * Viewport-aware cover loader for `/api/img/...` URLs.
- * Debounces visibility so rapid scrolling skips off-screen covers,
- * bounds concurrent loopback requests, and cancels in-flight fetches on exit.
+ * Uses a single shared IntersectionObserver, debounces visibility during rapid scrolling,
+ * deduplicates & caches covers in a bounded ref-counted LRU Blob cache, and bounds
+ * concurrent loopback requests.
  */
 export function CoverImage({
   src,
@@ -98,46 +183,59 @@ export function CoverImage({
 }: CoverImageProps) {
   const isLocalApi = src.startsWith('/api/');
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const acquiredSrcRef = useRef<string | null>(null);
   const [inView, setInView] = useState(!isLocalApi);
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
 
-  // Track previous src to reset state cleanly when src changes.
+  // Release any held cache reference when src changes or on unmount.
   useEffect(() => {
-    setBlobUrl((prev) => {
-      if (prev) URL.revokeObjectURL(prev);
-      return null;
-    });
     setFailed(false);
     if (!isLocalApi) {
+      setBlobUrl(null);
       setInView(true);
+      return;
     }
+
+    setInView(false);
+    const cached = acquireCachedCover(src);
+    if (cached) {
+      acquiredSrcRef.current = src;
+      setBlobUrl(cached);
+    } else {
+      acquiredSrcRef.current = null;
+      setBlobUrl(null);
+    }
+
+    return () => {
+      if (acquiredSrcRef.current) {
+        releaseCachedCover(acquiredSrcRef.current);
+        acquiredSrcRef.current = null;
+      }
+    };
   }, [src, isLocalApi]);
 
-  // Observe whether the cover container is inside (or near) the viewport.
+  // Register container with the shared IntersectionObserver.
   useEffect(() => {
     if (!isLocalApi) return;
     const el = containerRef.current;
     if (!el) return;
 
-    if (typeof IntersectionObserver === 'undefined') {
+    const observer = getSharedObserver();
+    if (!observer) {
       setInView(true);
       return;
     }
 
-    const observer = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          setInView(entry.isIntersecting);
-        }
-      },
-      { rootMargin: '200px 0px' }
-    );
+    observerCallbacks.set(el, setInView);
     observer.observe(el);
-    return () => observer.disconnect();
+    return () => {
+      observer.unobserve(el);
+      observerCallbacks.delete(el);
+    };
   }, [isLocalApi, src]);
 
-  // Debounce and enqueue the fetch only while visible and not yet loaded.
+  // Debounce and enqueue fetch only while visible and not yet loaded.
   useEffect(() => {
     if (!isLocalApi || !inView || blobUrl || failed) return;
 
@@ -146,14 +244,23 @@ export function CoverImage({
 
     const timer = window.setTimeout(() => {
       if (!active) return;
+      // Re-check LRU cache in case another identical cover finished while debouncing.
+      const cached = acquireCachedCover(src);
+      if (cached) {
+        acquiredSrcRef.current = src;
+        setBlobUrl(cached);
+        return;
+      }
       cancelJob = enqueueCover(
         src,
-        (url) => {
+        (rawUrl) => {
           if (!active) {
-            URL.revokeObjectURL(url);
+            URL.revokeObjectURL(rawUrl);
             return;
           }
-          setBlobUrl(url);
+          const sharedUrl = storeAndAcquireCachedCover(src, rawUrl);
+          acquiredSrcRef.current = src;
+          setBlobUrl(sharedUrl);
         },
         () => {
           if (active) setFailed(true);
@@ -168,16 +275,14 @@ export function CoverImage({
     };
   }, [isLocalApi, inView, src, blobUrl, failed]);
 
-  // Revoke any created object URL when unmounting.
-  useEffect(() => {
-    return () => {
-      if (blobUrl) {
-        URL.revokeObjectURL(blobUrl);
-      }
-    };
-  }, [blobUrl]);
-
   if (!isLocalApi) {
+    if (failed) {
+      return (
+        <div className="flex h-full w-full items-center justify-center bg-zinc-900">
+          <BookOpen className={iconClassName} />
+        </div>
+      );
+    }
     return (
       <img
         src={src}
