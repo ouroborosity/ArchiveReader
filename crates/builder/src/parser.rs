@@ -3,11 +3,30 @@ use crate::classify::{
 };
 use archive_core::language::normalize_language;
 use archive_core::types::{ParsedIssue, RawIAItem};
+use chrono::Datelike;
 use fancy_regex::Regex as FancyRegex;
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 use unicode_normalization::UnicodeNormalization;
+
+fn max_valid_year() -> i64 {
+    (chrono::Utc::now().year() as i64) + 2
+}
+
+enum MarkerPattern {
+    Std(Regex),
+    Fancy(FancyRegex),
+}
+
+impl MarkerPattern {
+    fn find_start(&self, text: &str) -> Option<usize> {
+        match self {
+            MarkerPattern::Std(re) => re.find(text).map(|m| m.start()),
+            MarkerPattern::Fancy(re) => re.find(text).ok().flatten().map(|m| m.start()),
+        }
+    }
+}
 
 static UMBRELLA_COLLECTIONS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
     HashSet::from([
@@ -44,68 +63,108 @@ static UMBRELLA_COLLECTIONS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| 
         "library_of_congress",
         "cinemamagazinesmisc",
         "magazine_packs",
+        "magazine_rack_misc",
+        "fanzines",
+        "underground_press",
+        "bulletins",
+        "trade_catalogs",
+        "mail_order_catalogs",
+        "seed_catalogs",
+        "newspapers",
+        "pub_newspapers",
     ])
 });
 
 static MONTH_MAP: LazyLock<HashMap<&'static str, i64>> = LazyLock::new(|| {
     HashMap::from([
         // English
-        ("jan", 1), ("january", 1),
-        ("feb", 2), ("february", 2),
-        ("mar", 3), ("march", 3),
-        ("apr", 4), ("april", 4),
+        ("jan", 1),
+        ("january", 1),
+        ("feb", 2),
+        ("february", 2),
+        ("mar", 3),
+        ("march", 3),
+        ("apr", 4),
+        ("april", 4),
         ("may", 5),
-        ("jun", 6), ("june", 6),
-        ("jul", 7), ("july", 7),
-        ("aug", 8), ("august", 8),
-        ("sep", 9), ("sept", 9), ("september", 9),
-        ("oct", 10), ("october", 10),
-        ("nov", 11), ("november", 11),
-        ("dec", 12), ("december", 12),
+        ("jun", 6),
+        ("june", 6),
+        ("jul", 7),
+        ("july", 7),
+        ("aug", 8),
+        ("august", 8),
+        ("sep", 9),
+        ("sept", 9),
+        ("september", 9),
+        ("oct", 10),
+        ("october", 10),
+        ("nov", 11),
+        ("november", 11),
+        ("dec", 12),
+        ("december", 12),
         // Spanish
-        ("enero", 1), ("ene", 1),
+        ("enero", 1),
+        ("ene", 1),
         ("febrero", 2),
         ("marzo", 3),
-        ("abril", 4), ("abr", 4),
+        ("abril", 4),
+        ("abr", 4),
         ("mayo", 5),
         ("junio", 6),
         ("julio", 7),
-        ("agosto", 8), ("ago", 8),
-        ("septiembre", 9), ("setiembre", 9),
+        ("agosto", 8),
+        ("ago", 8),
+        ("septiembre", 9),
+        ("setiembre", 9),
         ("octubre", 10),
         ("noviembre", 11),
-        ("diciembre", 12), ("dic", 12),
+        ("diciembre", 12),
+        ("dic", 12),
         // French
-        ("janvier", 1), ("janv", 1),
-        ("fevrier", 2), ("février", 2), ("fevr", 2), ("févr", 2),
+        ("janvier", 1),
+        ("janv", 1),
+        ("fevrier", 2),
+        ("février", 2),
+        ("fevr", 2),
+        ("févr", 2),
         ("mars", 3),
-        ("avril", 4), ("avr", 4),
+        ("avril", 4),
+        ("avr", 4),
         ("mai", 5),
         ("juin", 6),
-        ("juillet", 7), ("juil", 7),
-        ("aout", 8), ("août", 8),
+        ("juillet", 7),
+        ("juil", 7),
+        ("aout", 8),
+        ("août", 8),
         ("septembre", 9),
         ("octobre", 10),
         ("novembre", 11),
-        ("decembre", 12), ("décembre", 12),
+        ("decembre", 12),
+        ("décembre", 12),
         // Italian
-        ("gennaio", 1), ("gen", 1),
+        ("gennaio", 1),
+        ("gen", 1),
         ("febbraio", 2),
-        ("marzo_it", 3),
         ("aprile", 4),
         ("maggio", 5),
-        ("giugno", 6), ("giu", 6),
-        ("luglio", 7), ("lug", 7),
-        ("ottobre", 10), ("ott", 10),
+        ("giugno", 6),
+        ("giu", 6),
+        ("luglio", 7),
+        ("lug", 7),
+        ("ottobre", 10),
+        ("ott", 10),
         ("dicembre", 12),
         // German
         ("januar", 1),
         ("februar", 2),
-        ("maerz", 3), ("märz", 3),
+        ("maerz", 3),
+        ("märz", 3),
         ("juni", 6),
         ("juli", 7),
-        ("oktober", 10), ("okt", 10),
-        ("dezember", 12), ("dez", 12),
+        ("oktober", 10),
+        ("okt", 10),
+        ("dezember", 12),
+        ("dez", 12),
     ])
 });
 
@@ -115,7 +174,7 @@ static MONTH_NAMES_ALT: LazyLock<String> = LazyLock::new(|| {
         .copied()
         .filter(|k| !k.contains('_'))
         .collect();
-    keys.sort_by(|a, b| b.chars().count().cmp(&a.chars().count()));
+    keys.sort_by_key(|a| std::cmp::Reverse(a.chars().count()));
     keys.join("|")
 });
 
@@ -133,12 +192,21 @@ fn season_range(s: &str) -> Option<(i64, i64)> {
 
 static SPECIAL_PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
     vec![
-        (Regex::new(r"(?i)\bbuyer'?s\s+guide\b").unwrap(), "Buyer's Guide"),
+        (
+            Regex::new(r"(?i)\bbuyer'?s\s+guide\b").unwrap(),
+            "Buyer's Guide",
+        ),
         (Regex::new(r"(?i)\bannual\b").unwrap(), "Annual"),
         (Regex::new(r"(?i)\byearbook\b").unwrap(), "Yearbook"),
-        (Regex::new(r"(?i)\bspecial\s*(?:issue|edition)?\b").unwrap(), "Special"),
+        (
+            Regex::new(r"(?i)\bspecial\s*(?:issue|edition)?\b").unwrap(),
+            "Special",
+        ),
         (Regex::new(r"(?i)\bsupplemento?\b").unwrap(), "Supplement"),
-        (Regex::new(r"(?i)\bholiday\s*(?:issue|special|guide)?\b").unwrap(), "Holiday"),
+        (
+            Regex::new(r"(?i)\bholiday\s*(?:issue|special|guide)?\b").unwrap(),
+            "Holiday",
+        ),
         (Regex::new(r"(?i)\balmanac\b").unwrap(), "Almanac"),
         (Regex::new(r"(?i)\bhandbook\b").unwrap(), "Handbook"),
         (Regex::new(r"(?i)\bindex\b").unwrap(), "Index"),
@@ -146,37 +214,39 @@ static SPECIAL_PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(||
 });
 
 static PLATFORM_WORD_BEFORE_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:commodore|nintendo|atari|windows|zzap|xbox|playstation|os|mac|pc)$").unwrap()
+    Regex::new(r"(?i)\b(?:commodore|nintendo|atari|windows|zzap|xbox|playstation|os|mac|pc)$")
+        .unwrap()
 });
 
-static MARKER_PATTERNS: LazyLock<Vec<(FancyRegex, usize)>> = LazyLock::new(|| {
+static MARKER_PATTERNS: LazyLock<Vec<(MarkerPattern, usize)>> = LazyLock::new(|| {
     let m = &*MONTH_NAMES_ALT;
     let s = SEASON_NAMES_ALT;
     vec![
-        (FancyRegex::new(r"(?i)\b[vn](?:ol)?\.?\s*0*\d{1,3}\s*[ni#](?:o|ss|um)?\.?\s*0*\d{1,4}\b").unwrap(), 2),
-        (FancyRegex::new(r"(?i)\bV\.?\s*0*\d{1,3}\.0*\d{1,4}\b").unwrap(), 2),
-        (FancyRegex::new(r"(?i)\b[vn]0*\d{1,4}(?:\s*[-/&]\s*[vn]?0*\d{1,4})?(?=\s*[-–—:(]|\s*$)").unwrap(), 2),
-        (FancyRegex::new(r"(?i)\b(?:Vol(?:ume)?|Tomo|Tome|V)\.?\s*0*\d{1,4}\b").unwrap(), 2),
-        (FancyRegex::new(r"(?i)(?:\b(?:Issue|Iss|No|Nr|N[úu]mero|N[º°]|Heft|Number)\.?\s*[:#]?\s*|\bN\.\s*[:#]?\s*|\bN(?=\d)|#\s*)0*\d{1,4}\b").unwrap(), 2),
-        (FancyRegex::new(r"\b(1[89]\d{2}|20[0-2]\d)(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\b").unwrap(), 2),
-        (FancyRegex::new(r"\b(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(1[89]\d{2}|20[0-2]\d)\b").unwrap(), 2),
-        (FancyRegex::new(&format!(r"(?i)\b({m})\.?\s*[\/-]\s*({m})\b")).unwrap(), 2),
-        (FancyRegex::new(&format!(r"(?i)\b({m})\.?(?:\s+\d{{1,2}},?)?(?:\s*,?\s*(1[89]\d{{2}}|20[0-2]\d))\b")).unwrap(), 2),
-        (FancyRegex::new(&format!(r"(?i)(?:^|[-–—,(])\s*({m})\.?\b")).unwrap(), 2),
-        (FancyRegex::new(&format!(r"(?i)\b({s})\s*,?\s*(1[89]\d{{2}}|20[0-2]\d)\b")).unwrap(), 2),
-        (FancyRegex::new(r"\b(1[89]\d{2}|20[0-2]\d)[-_](0[1-9]|1[0-2])\b").unwrap(), 2),
-        (FancyRegex::new(r"\b(1[89]\d{2}|20[0-2]\d)\b").unwrap(), 2),
-        (FancyRegex::new(r"\s+(?!007\b)0\d{1,3}\b").unwrap(), 3),
-        (FancyRegex::new(r"(?i)\bbuyer'?s\s+guide\b").unwrap(), 2),
-        (FancyRegex::new(r"(?i)\bannual\b").unwrap(), 2),
-        (FancyRegex::new(r"(?i)\byearbook\b").unwrap(), 2),
-        (FancyRegex::new(r"(?i)\bspecial\s*(?:issue|edition)?\b").unwrap(), 2),
-        (FancyRegex::new(r"(?i)\bsupplemento?\b").unwrap(), 2),
+        (MarkerPattern::Std(Regex::new(r"(?i)\b[vn](?:ol)?\.?\s*0*\d{1,3}\s*[ni#](?:o|ss|um)?\.?\s*0*\d{1,4}\b").unwrap()), 2),
+        (MarkerPattern::Std(Regex::new(r"(?i)\bV\.?\s*0*\d{1,3}\.0*\d{1,4}\b").unwrap()), 2),
+        (MarkerPattern::Fancy(FancyRegex::new(r"(?i)\b[vn]0*\d{1,4}(?:\s*[-/&]\s*[vn]?0*\d{1,4})?(?=\s*[-–—:(]|\s*$)").unwrap()), 2),
+        (MarkerPattern::Std(Regex::new(r"(?i)\b(?:Vol(?:ume)?|Tomo|Tome|V)\.?\s*0*\d{1,4}\b").unwrap()), 2),
+        (MarkerPattern::Fancy(FancyRegex::new(r"(?i)(?:\b(?:Issue|Iss|No|Nr|N[úu]mero|N[º°]|Heft|Number)\.?\s*[:#]?\s*|\bN\.\s*[:#]?\s*|\bN(?=\d)|#\s*)0*\d{1,4}\b").unwrap()), 2),
+        (MarkerPattern::Std(Regex::new(r"\b(1[89]\d{2}|20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\b").unwrap()), 2),
+        (MarkerPattern::Std(Regex::new(r"\b(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(1[89]\d{2}|20\d{2})\b").unwrap()), 2),
+        (MarkerPattern::Std(Regex::new(&format!(r"(?i)\b({m})\.?\s*[\/-]\s*({m})\b")).unwrap()), 2),
+        (MarkerPattern::Std(Regex::new(&format!(r"(?i)\b({m})\.?(?:\s+\d{{1,2}},?)?(?:\s*,?\s*(1[89]\d{{2}}|20\d{{2}}))\b")).unwrap()), 2),
+        (MarkerPattern::Std(Regex::new(&format!(r"(?i)(?:^|[-–—,(])\s*({m})\.?\b")).unwrap()), 2),
+        (MarkerPattern::Std(Regex::new(&format!(r"(?i)\b({s})\s*,?\s*(1[89]\d{{2}}|20\d{{2}})\b")).unwrap()), 2),
+        (MarkerPattern::Std(Regex::new(r"\b(1[89]\d{2}|20\d{2})[-_](0[1-9]|1[0-2])\b").unwrap()), 2),
+        (MarkerPattern::Std(Regex::new(r"\b(1[89]\d{2}|20\d{2})\b").unwrap()), 2),
+        (MarkerPattern::Fancy(FancyRegex::new(r"\s+(?!007\b)0\d{1,3}\b").unwrap()), 3),
+        (MarkerPattern::Std(Regex::new(r"(?i)\bbuyer'?s\s+guide\b").unwrap()), 2),
+        (MarkerPattern::Std(Regex::new(r"(?i)\bannual\b").unwrap()), 2),
+        (MarkerPattern::Std(Regex::new(r"(?i)\byearbook\b").unwrap()), 2),
+        (MarkerPattern::Std(Regex::new(r"(?i)\bspecial\s*(?:issue|edition)?\b").unwrap()), 2),
+        (MarkerPattern::Std(Regex::new(r"(?i)\bsupplemento?\b").unwrap()), 2),
     ]
 });
 
 static PAREN_SCAN_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\([^)]*(?:ocr|scan|usa|uk|cover|pdf|hq|reprint|incomplete|pages)[^)]*\)").unwrap()
+    Regex::new(r"(?i)\([^)]*(?:ocr|scan|usa|uk|cover|pdf|hq|reprint|incomplete|pages)[^)]*\)")
+        .unwrap()
 });
 static BRACKET_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[[^\]]*\]").unwrap());
 static EMPTY_PAREN_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\(\s*\)").unwrap());
@@ -188,49 +258,48 @@ static TRAILING_NUM_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+(\d{1
 static ISO_DATE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?").unwrap());
 static YEAR_ONLY_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\b(1[89]\d{2}|20[0-2]\d)\b").unwrap());
-static COMPACT_VN_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"[vV]\d+[nNiI]\d+").unwrap());
+    LazyLock::new(|| Regex::new(r"\b(1[89]\d{2}|20\d{2})\b").unwrap());
+static COMPACT_VN_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[vV]\d+[nNiI]\d+").unwrap());
 static CAMEL_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([a-z])([A-Z])").unwrap());
 static ALPHA_YEAR_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"([A-Za-z])(1[89]\d{2}|20[0-2]\d)").unwrap());
+    LazyLock::new(|| Regex::new(r"([A-Za-z])(1[89]\d{2}|20\d{2})").unwrap());
 static DIGIT_VN_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(\d)([vV]\d+[nNiI]\d+)").unwrap());
 
 static YYYYMMDD_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\b(1[89]\d{2}|20[0-2]\d)(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\b").unwrap()
+    Regex::new(r"\b(1[89]\d{2}|20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\b").unwrap()
 });
 static MMDDYYYY_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\b(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(1[89]\d{2}|20[0-2]\d)\b").unwrap()
+    Regex::new(r"\b(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(1[89]\d{2}|20\d{2})\b").unwrap()
 });
 static COMBINED_MONTH_RE: LazyLock<Regex> = LazyLock::new(|| {
     let m = &*MONTH_NAMES_ALT;
     Regex::new(&format!(
-        r"(?i)\b({m})\.?\s*[\/-]\s*({m})\.?(?:\s*,?\s*(1[89]\d{{2}}|20[0-2]\d))?\b"
+        r"(?i)\b({m})\.?\s*[\/-]\s*({m})\.?(?:\s*,?\s*(1[89]\d{{2}}|20\d{{2}}))?\b"
     ))
     .unwrap()
 });
 static MONTH_YEAR_RE: LazyLock<Regex> = LazyLock::new(|| {
     let m = &*MONTH_NAMES_ALT;
     Regex::new(&format!(
-        r"(?i)\b({m})\.?(?:\s+(\d{{1,2}}),?)?(?:\s*,?\s*(1[89]\d{{2}}|20[0-2]\d))?\b"
+        r"(?i)\b({m})\.?(?:\s+(\d{{1,2}}),?)?(?:\s*,?\s*(1[89]\d{{2}}|20\d{{2}}))?\b"
     ))
     .unwrap()
 });
 static SEASON_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"(?i)\b({SEASON_NAMES_ALT})(?:\s*,?\s*(1[89]\d{{2}}|20[0-2]\d))?\b"
+        r"(?i)\b({SEASON_NAMES_ALT})(?:\s*,?\s*(1[89]\d{{2}}|20\d{{2}}))?\b"
     ))
     .unwrap()
 });
 static YM_RE: LazyLock<FancyRegex> = LazyLock::new(|| {
     FancyRegex::new(
-        r"\b(1[89]\d{2}|20[0-2]\d)(?:[-_](0[1-9]|1[0-2])\b|\s+(0[1-9]|1[0-2])(?=\s*$|\s*[-–—,)(\]]))",
+        r"\b(1[89]\d{2}|20\d{2})(?:[-_](0[1-9]|1[0-2])\b|\s+(0[1-9]|1[0-2])(?=\s*$|\s*[-–—,)(\]]))",
     )
     .unwrap()
 });
 static ID_YM_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?:^|[^0-9])(1[89]\d{2}|20[0-2]\d)[-_](0[1-9]|1[0-2])(?:[^0-9]|$)").unwrap()
+    Regex::new(r"(?:^|[^0-9])(1[89]\d{2}|20\d{2})[-_](0[1-9]|1[0-2])(?:[^0-9]|$)").unwrap()
 });
 static COMPACT_VOL_ISSUE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b[vn](?:ol)?\.?\s*0*(\d{1,3})\s*[ni#](?:o|ss|um)?\.?\s*0*(\d{1,4})(?:\s*[-/&]\s*(?:[ni#]\.?\s*)?0*(\d{1,4}))?\b").unwrap()
@@ -244,8 +313,7 @@ static ISSUE_RE: LazyLock<FancyRegex> = LazyLock::new(|| {
 });
 static ZERO_PADDED_RE: LazyLock<FancyRegex> =
     LazyLock::new(|| FancyRegex::new(r"\s+(?!007\b)0(\d{1,3})\b").unwrap());
-static PREFIX_SEP_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"[-–—,(]\s*$").unwrap());
+static PREFIX_SEP_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[-–—,(]\s*$").unwrap());
 
 static LEAD_ARTICLE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^(?:the|a|an)\s+").unwrap());
@@ -258,10 +326,10 @@ static NON_ALNUM_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^a-z0-9]+"
 static EDGE_DASH_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^-+|-+$").unwrap());
 static MAG_WORD_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bmagazine\b").unwrap());
 static DIGITS_ONLY_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d+$").unwrap());
-static REGION_SUFFIX_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\s*\((?:uk|us|usa|au|aus|ca|can|eu|intl|international)\)\s*$").unwrap());
-static INTL_ABBR_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\bint'?l\.?\b").unwrap());
+static REGION_SUFFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\s*\((?:uk|us|usa|au|aus|ca|can|eu|intl|international)\)\s*$").unwrap()
+});
+static INTL_ABBR_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bint'?l\.?\b").unwrap());
 
 pub fn as_array(val: Option<&serde_json::Value>) -> Vec<String> {
     match val {
@@ -370,10 +438,13 @@ fn parse_raw_date(raw_date: Option<&str>) -> (Option<i64>, Option<i64>, Option<i
         return (None, None, None, false);
     };
     if let Some(caps) = ISO_DATE_RE.captures(raw_date) {
-        let year: i64 = caps.get(1).and_then(|m| m.as_str().parse().ok()).unwrap_or(0);
+        let year: i64 = caps
+            .get(1)
+            .and_then(|m| m.as_str().parse().ok())
+            .unwrap_or(0);
         let month: Option<i64> = caps.get(2).and_then(|m| m.as_str().parse().ok());
         let day: Option<i64> = caps.get(3).and_then(|m| m.as_str().parse().ok());
-        if (1850..=2030).contains(&year) {
+        if (1850..=max_valid_year()).contains(&year) {
             let valid_month = month.filter(|&m| (1..=12).contains(&m));
             let valid_day = day.filter(|&d| (1..=31).contains(&d));
             let is_placeholder_jan1 = valid_month == Some(1) && valid_day == Some(1);
@@ -381,7 +452,11 @@ fn parse_raw_date(raw_date: Option<&str>) -> (Option<i64>, Option<i64>, Option<i
         }
     }
     if let Some(caps) = YEAR_ONLY_RE.captures(raw_date) {
-        if let Some(y) = caps.get(1).and_then(|m| m.as_str().parse().ok()) {
+        if let Some(y) = caps
+            .get(1)
+            .and_then(|m| m.as_str().parse::<i64>().ok())
+            .filter(|&y| (1850..=max_valid_year()).contains(&y))
+        {
             return (Some(y), None, None, false);
         }
     }
@@ -391,7 +466,11 @@ fn parse_raw_date(raw_date: Option<&str>) -> (Option<i64>, Option<i64>, Option<i
 fn normalize_title_for_parsing(raw_title: &str) -> String {
     let mut title = raw_title.to_string();
     if title.contains('_') && !title.contains(' ') {
-        title = title.split('_').filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
+        title = title
+            .split('_')
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
     }
     if !title.contains(' ') && (YEAR_ONLY_RE.is_match(&title) || COMPACT_VN_RE.is_match(&title)) {
         let s1 = CAMEL_RE.replace_all(&title, "$1 $2");
@@ -405,10 +484,10 @@ fn normalize_title_for_parsing(raw_title: &str) -> String {
 fn extract_publication_name(title: &str) -> String {
     let mut earliest_idx = title.len();
     for (re, min_index) in MARKER_PATTERNS.iter() {
-        if let Ok(Some(m)) = re.find(title) {
-            let char_idx = title[..m.start()].chars().count();
-            if char_idx >= *min_index && m.start() < earliest_idx {
-                earliest_idx = m.start();
+        if let Some(start) = re.find_start(title) {
+            let char_idx = title[..start].chars().count();
+            if char_idx >= *min_index && start < earliest_idx {
+                earliest_idx = start;
             }
         }
     }
@@ -507,8 +586,14 @@ pub fn parse_ia_item(item: &RawIAItem) -> ParsedIssue {
     // 3. Parse combined months e.g. "Jul/Aug 1985"
     if title_month.is_none() {
         if let Some(caps) = COMBINED_MONTH_RE.captures(&working_title) {
-            let m1 = caps.get(1).map(|m| m.as_str().to_lowercase()).unwrap_or_default();
-            let m2 = caps.get(2).map(|m| m.as_str().to_lowercase()).unwrap_or_default();
+            let m1 = caps
+                .get(1)
+                .map(|m| m.as_str().to_lowercase())
+                .unwrap_or_default();
+            let m2 = caps
+                .get(2)
+                .map(|m| m.as_str().to_lowercase())
+                .unwrap_or_default();
             title_month = MONTH_MAP.get(m1.as_str()).copied();
             title_month_end = MONTH_MAP.get(m2.as_str()).copied();
             if let Some(y) = caps.get(3).and_then(|m| m.as_str().parse().ok()) {
@@ -520,18 +605,41 @@ pub fn parse_ia_item(item: &RawIAItem) -> ParsedIssue {
     }
 
     // 4. Parse single month + optional day + optional year
+    // Guard against bare words in titles ("Next Gen", "Mars Attacks", "March of Science", "Years Ago").
     if title_month.is_none() {
         if let Some(caps) = MONTH_YEAR_RE.captures(&working_title) {
-            let m1 = caps.get(1).map(|m| m.as_str().to_lowercase()).unwrap_or_default();
-            title_month = MONTH_MAP.get(m1.as_str()).copied();
-            if let Some(y) = caps.get(3).and_then(|m| m.as_str().parse().ok()) {
-                title_year = Some(y);
-            }
             let whole_m = caps.get(0).unwrap();
             let prefix = &working_title[..whole_m.start()];
-            if caps.get(3).is_some() || PREFIX_SEP_RE.is_match(prefix) {
-                let whole = whole_m.as_str();
-                working_title = working_title.replacen(whole, " ", 1);
+            let has_year = caps
+                .get(3)
+                .and_then(|m| m.as_str().parse::<i64>().ok())
+                .filter(|&y| (1850..=max_valid_year()).contains(&y));
+            let has_day = caps.get(2).is_some();
+            let has_sep_prefix = PREFIX_SEP_RE.is_match(prefix);
+            let has_day_prefix = prefix
+                .trim_end()
+                .rsplit_once(|c: char| !c.is_ascii_digit())
+                .map(|(_, d)| d)
+                .unwrap_or(prefix.trim_end())
+                .parse::<i64>()
+                .is_ok_and(|d| (1..=31).contains(&d));
+            let is_end_of_title = working_title[whole_m.end()..].trim().is_empty();
+            if has_year.is_some()
+                || has_day
+                || ((has_sep_prefix || has_day_prefix) && is_end_of_title)
+            {
+                let m1 = caps
+                    .get(1)
+                    .map(|m| m.as_str().to_lowercase())
+                    .unwrap_or_default();
+                title_month = MONTH_MAP.get(m1.as_str()).copied();
+                if let Some(y) = has_year {
+                    title_year = Some(y);
+                }
+                if has_year.is_some() || has_sep_prefix {
+                    let whole = whole_m.as_str();
+                    working_title = working_title.replacen(whole, " ", 1);
+                }
             }
         }
     }
@@ -539,7 +647,10 @@ pub fn parse_ia_item(item: &RawIAItem) -> ParsedIssue {
     // 5. Parse season if still no month
     if title_month.is_none() {
         if let Some(caps) = SEASON_RE.captures(&working_title) {
-            let s1 = caps.get(1).map(|m| m.as_str().to_lowercase()).unwrap_or_default();
+            let s1 = caps
+                .get(1)
+                .map(|m| m.as_str().to_lowercase())
+                .unwrap_or_default();
             if let Some((start, end)) = season_range(&s1) {
                 title_month = Some(start);
                 title_month_end = Some(end);
@@ -582,9 +693,15 @@ pub fn parse_ia_item(item: &RawIAItem) -> ParsedIssue {
     // 7. Parse standalone year in title
     if title_year.is_none() {
         if let Some(caps) = YEAR_ONLY_RE.captures(&working_title) {
-            title_year = caps.get(1).and_then(|m| m.as_str().parse().ok());
-            let whole = caps.get(0).unwrap().as_str();
-            working_title = working_title.replacen(whole, " ", 1);
+            if let Some(y) = caps
+                .get(1)
+                .and_then(|m| m.as_str().parse::<i64>().ok())
+                .filter(|&y| (1850..=max_valid_year()).contains(&y))
+            {
+                title_year = Some(y);
+                let whole = caps.get(0).unwrap().as_str();
+                working_title = working_title.replacen(whole, " ", 1);
+            }
         }
     }
 
@@ -608,7 +725,7 @@ pub fn parse_ia_item(item: &RawIAItem) -> ParsedIssue {
         if let Ok(Some(caps)) = ISSUE_RE.captures(&working_title) {
             if let Some(m1) = caps.get(1) {
                 let candidate: i64 = m1.as_str().parse().unwrap_or(0);
-                if !((1900..=2030).contains(&candidate) && m1.as_str().len() == 4) {
+                if !((1900..=max_valid_year()).contains(&candidate) && m1.as_str().len() == 4) {
                     issue_number = Some(candidate);
                     issue_number_end = caps.get(2).and_then(|m| m.as_str().parse().ok());
                 }
@@ -628,7 +745,7 @@ pub fn parse_ia_item(item: &RawIAItem) -> ParsedIssue {
                     let num_str = caps.get(1).unwrap().as_str();
                     let num: i64 = num_str.parse().unwrap_or(0);
                     let prefix = trimmed_work[..whole.start()].trim();
-                    let is_year = (1850..=2030).contains(&num) && num_str.len() == 4;
+                    let is_year = (1850..=max_valid_year()).contains(&num) && num_str.len() == 4;
                     if !is_year && !PLATFORM_WORD_BEFORE_NUMBER.is_match(prefix) {
                         issue_number = Some(num);
                     }
@@ -644,25 +761,24 @@ pub fn parse_ia_item(item: &RawIAItem) -> ParsedIssue {
     let mut pub_month: Option<i64> = None;
     if title_month.is_some() {
         pub_month = title_month;
-    } else if raw_month.is_some() && !is_placeholder_jan1 {
-        pub_month = raw_month;
-    } else if raw_month.is_some() && is_placeholder_jan1 && title_year.is_none() {
+    } else if raw_month.is_some() && (!is_placeholder_jan1 || title_year.is_none()) {
         pub_month = raw_month;
     }
 
     let pub_month_end = title_month_end.filter(|&m| Some(m) != pub_month);
-    let pub_day = title_day.or_else(|| if is_placeholder_jan1 { None } else { raw_day });
+    let pub_day = title_day.or(if is_placeholder_jan1 { None } else { raw_day });
 
     // 9. Publication-first series extraction
     let extracted = extract_publication_name(&title);
-    let (series_name, series_slug) = if extracted.chars().count() >= 2 && !DIGITS_ONLY_RE.is_match(&extracted) {
-        let slug = compute_series_slug(&extracted);
-        (extracted, slug)
-    } else if let Some(ref col) = ia_collection {
-        (humanize_collection_id(col), slugify(col))
-    } else {
-        (title.clone(), compute_series_slug(&title))
-    };
+    let (series_name, series_slug) =
+        if extracted.chars().count() >= 2 && !DIGITS_ONLY_RE.is_match(&extracted) {
+            let slug = compute_series_slug(&extracted);
+            (extracted, slug)
+        } else if let Some(ref col) = ia_collection {
+            (humanize_collection_id(col), slugify(col))
+        } else {
+            (title.clone(), compute_series_slug(&title))
+        };
 
     let raw_pub = as_string(item.publisher.as_ref()).trim().to_string();
     let publisher = if !raw_pub.is_empty() && raw_pub.chars().count() <= 60 {
@@ -727,14 +843,19 @@ mod tests {
         .into_iter()
         .map(String::from)
         .collect();
-        assert_eq!(pick_specific_collection(&cols).as_deref(), Some("byte-magazine"));
+        assert_eq!(
+            pick_specific_collection(&cols).as_deref(),
+            Some("byte-magazine")
+        );
     }
 
     #[test]
     fn extracts_star_trek_out_of_cinemamagazinesmisc() {
         let a = parse_ia_item(&RawIAItem {
             identifier: "star-trek-mag-v01i04".into(),
-            title: Some(json!("Star Trek: The Magazine - Volume 1 Issue 04 (August 1999)")),
+            title: Some(json!(
+                "Star Trek: The Magazine - Volume 1 Issue 04 (August 1999)"
+            )),
             date: Some(json!("1999-08-01")),
             collection: Some(json!(["cinemamagazinesmisc", "magazine_rack"])),
             ..Default::default()
@@ -772,7 +893,9 @@ mod tests {
     fn merges_byte_magazine_variants() {
         let a = parse_ia_item(&RawIAItem {
             identifier: "byte-magazine-1975-09".into(),
-            title: Some(json!("Byte Magazine Volume 00 Number 01 - The Worlds Greatest Toy")),
+            title: Some(json!(
+                "Byte Magazine Volume 00 Number 01 - The Worlds Greatest Toy"
+            )),
             date: Some(json!("1975-09-01")),
             collection: Some(json!(["magazine_rack", "byte-magazine"])),
             ..Default::default()
@@ -797,7 +920,9 @@ mod tests {
     fn parses_nintendo_power_with_subtitle_stripped() {
         let parsed = parse_ia_item(&RawIAItem {
             identifier: "nintendo-power-045".into(),
-            title: Some(json!("Nintendo Power Issue 045 (February 1993) - Addams Family")),
+            title: Some(json!(
+                "Nintendo Power Issue 045 (February 1993) - Addams Family"
+            )),
             collection: Some(json!(["magazine_rack"])),
             ..Default::default()
         });
@@ -965,10 +1090,15 @@ mod tests {
 
         let st = parse_ia_item(&RawIAItem {
             identifier: "st-starships-062".into(),
-            title: Some(json!("Star Trek: The Official Starships Collection 062 VOTH RESEARCH")),
+            title: Some(json!(
+                "Star Trek: The Official Starships Collection 062 VOTH RESEARCH"
+            )),
             ..Default::default()
         });
-        assert_eq!(st.series_slug, "star-trek-the-official-starships-collection");
+        assert_eq!(
+            st.series_slug,
+            "star-trek-the-official-starships-collection"
+        );
         assert_eq!(st.issue_number, Some(62));
 
         let plat = parse_ia_item(&RawIAItem {
@@ -1005,5 +1135,47 @@ mod tests {
         assert_eq!(fant.publisher.as_deref(), Some("Ziff-Davis"));
         assert!(fant.tags.contains(&"pulp fiction".to_string()));
         assert!(fant.tags.contains(&"science fiction".to_string()));
+    }
+
+    #[test]
+    fn guards_against_bare_month_words_in_titles_and_bounds_years() {
+        for title in [
+            "Next Gen Issue 12",
+            "Mars Attacks #1",
+            "March of Science Vol. 3",
+            "Years Ago #4",
+        ] {
+            let parsed = parse_ia_item(&RawIAItem {
+                identifier: "test-item".into(),
+                title: Some(json!(title)),
+                ..Default::default()
+            });
+            assert_eq!(
+                parsed.pub_month, None,
+                "unexpected month extracted from title: {title}"
+            );
+        }
+
+        let with_date = parse_ia_item(&RawIAItem {
+            identifier: "byte-2026-03".into(),
+            title: Some(json!("Byte March 2026")),
+            ..Default::default()
+        });
+        assert_eq!(with_date.pub_year, Some(2026));
+        assert_eq!(with_date.pub_month, Some(3));
+
+        let future_ok = parse_ia_item(&RawIAItem {
+            identifier: "future-ok".into(),
+            title: Some(json!("Future Mag 2028")),
+            ..Default::default()
+        });
+        assert_eq!(future_ok.pub_year, Some(2028));
+
+        let far_future = parse_ia_item(&RawIAItem {
+            identifier: "far-future".into(),
+            title: Some(json!("Space Opera 2099")),
+            ..Default::default()
+        });
+        assert_eq!(far_future.pub_year, None);
     }
 }

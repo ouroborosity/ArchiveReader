@@ -156,10 +156,15 @@ async function fetchJson(url, retries = 3) {
         continue;
       }
       if (!res.ok) {
-        throw new Error(`HTTP ${res.status} ${res.statusText} for ${url}`);
+        const err = new Error(`HTTP ${res.status} ${res.statusText} for ${url}`);
+        err.noRetry = true;
+        throw err;
       }
       return await res.json();
     } catch (err) {
+      if (err && err.noRetry) {
+        throw err;
+      }
       lastErr = err;
       if (attempt < retries) {
         await new Promise((r) => setTimeout(r, 800 * attempt));

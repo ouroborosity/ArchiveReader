@@ -177,7 +177,7 @@ pub fn clean_and_truncate_description(
     let slice = &trimmed[..end_byte];
     let cut = slice
         .rfind(' ')
-        .filter(|&idx| idx > max_chars / 2)
+        .filter(|&idx| idx > slice.len() / 2)
         .unwrap_or(slice.len());
     Some(slice[..cut].trim().to_string())
 }
@@ -218,9 +218,7 @@ fn collection_default_tag(col: &str) -> Option<&'static str> {
         "comics" | "comics_inbox" => Some("comics"),
         "zines" | "fanzines" => Some("zines"),
         "newsletters" | "newsletters_inbox" => Some("newsletters"),
-        "catalogs" | "trade_catalogs" | "mail_order_catalogs" | "seed_catalogs" => {
-            Some("catalogs")
-        }
+        "catalogs" | "trade_catalogs" | "mail_order_catalogs" | "seed_catalogs" => Some("catalogs"),
         "newspapers" | "pub_newspapers" => Some("newspapers"),
         _ => None,
     }
@@ -363,17 +361,41 @@ pub struct PackScoreBreakdown {
 fn collection_weight(col_lower: &str) -> f64 {
     match col_lower {
         "magazine_rack" | "magazine_rack_misc" | "magazines" => 2.5,
-        "folkscanomy_computer" | "folkscanomy_electronics" | "folkscanomy_science"
-        | "computermagazines" | "cinemamagazinesmisc" => 4.0,
+        "folkscanomy_computer"
+        | "folkscanomy_electronics"
+        | "folkscanomy_science"
+        | "computermagazines"
+        | "cinemamagazinesmisc" => 4.0,
         // Curated genre-specific IA magazine collections are strong, reliable signals
         // and should outweigh noisy umbrella uploads like `zines_inbox` or `newsletters`.
-        "cinemamagazines" | "gamemagazines" | "videogamemagazines" | "politicalmagazines"
-        | "politicalmagazinesmisc" | "faithmagazines" | "lifestylemagazines"
-        | "lifestylemagazines_misc" | "writingmagazines" | "writingmagazinesmisc"
-        | "humor_magazines" | "kidmagazines" | "travelmagazines" | "artmagazines" => 11.0,
-        "pulpmagazinearchive" | "pulps" | "comics" | "comics_inbox" | "zines" | "fanzines"
-        | "underground_press" | "newsletters" | "newsletters_inbox" | "catalogs"
-        | "trade_catalogs" | "mail_order_catalogs" | "seed_catalogs" | "newspapers"
+        "cinemamagazines"
+        | "gamemagazines"
+        | "videogamemagazines"
+        | "politicalmagazines"
+        | "politicalmagazinesmisc"
+        | "faithmagazines"
+        | "lifestylemagazines"
+        | "lifestylemagazines_misc"
+        | "writingmagazines"
+        | "writingmagazinesmisc"
+        | "humor_magazines"
+        | "kidmagazines"
+        | "travelmagazines"
+        | "artmagazines" => 11.0,
+        "pulpmagazinearchive"
+        | "pulps"
+        | "comics"
+        | "comics_inbox"
+        | "zines"
+        | "fanzines"
+        | "underground_press"
+        | "newsletters"
+        | "newsletters_inbox"
+        | "catalogs"
+        | "trade_catalogs"
+        | "mail_order_catalogs"
+        | "seed_catalogs"
+        | "newspapers"
         | "pub_newspapers" => 10.0,
         _ => 6.0,
     }
@@ -392,10 +414,88 @@ fn ratio_multiplier(count: usize, total: usize) -> f64 {
     ratio.sqrt().min(1.0) * 0.5 + ratio * 0.5
 }
 
-/// Classifies a series and returns `(winning_pack_id, categories, sorted_pack_breakdowns)`.
-pub fn classify_series_detailed(
+struct CompiledPack {
+    id: String,
+    priority: i32,
+    is_default: bool,
+    collections: Vec<String>,
+    exclude_collections: Vec<String>,
+    tags: Vec<String>,
+    title_keywords: Vec<String>,
+    weak_title_keywords: Vec<String>,
+    exclude_keywords: Vec<String>,
+    category_rules: Vec<(String, Vec<String>)>,
+}
+
+/// Pre-folded `PacksConfig` rules so bulk series classification avoids repeating
+/// Unicode NFD normalization and lowercasing per series.
+pub struct CompiledPacksConfig {
+    packs: Vec<CompiledPack>,
+    default_idx: Option<usize>,
+}
+
+impl CompiledPacksConfig {
+    pub fn compile(cfg: &PacksConfig) -> Self {
+        let mut packs = Vec::with_capacity(cfg.packs.len());
+        let mut default_idx = None;
+        for (i, p) in cfg.packs.iter().enumerate() {
+            let is_default = p.id == "magazines";
+            if is_default {
+                default_idx = Some(i);
+            }
+            let mut category_rules = Vec::new();
+            for cat in &p.categories {
+                if cat.eq_ignore_ascii_case("General") {
+                    continue;
+                }
+                if let Some(kws) = p.category_rules.get(cat) {
+                    category_rules.push((
+                        cat.clone(),
+                        kws.iter().map(|k| fold_diacritics(k)).collect(),
+                    ));
+                }
+            }
+            packs.push(CompiledPack {
+                id: p.id.clone(),
+                priority: p.priority,
+                is_default,
+                collections: p.collections.iter().map(|c| c.to_lowercase()).collect(),
+                exclude_collections: p
+                    .exclude_collections
+                    .iter()
+                    .map(|c| c.to_lowercase())
+                    .collect(),
+                tags: p.tags.iter().map(|t| fold_diacritics(t)).collect(),
+                title_keywords: p
+                    .title_keywords
+                    .iter()
+                    .map(|k| fold_diacritics(k))
+                    .collect(),
+                weak_title_keywords: p
+                    .weak_title_keywords
+                    .iter()
+                    .map(|k| fold_diacritics(k))
+                    .collect(),
+                exclude_keywords: p
+                    .exclude_keywords
+                    .iter()
+                    .map(|k| fold_diacritics(k))
+                    .collect(),
+                category_rules,
+            });
+        }
+        if default_idx.is_none() && !packs.is_empty() {
+            default_idx = Some(0);
+        }
+        Self { packs, default_idx }
+    }
+}
+
+/// Classifies a series using precompiled rules and returns
+/// `(winning_pack_id, categories, sorted_pack_breakdowns)`.
+pub fn classify_series_detailed_compiled(
     input: &SeriesClassificationInput,
-    packs: &PacksConfig,
+    compiled: &CompiledPacksConfig,
 ) -> (String, Vec<String>, Vec<PackScoreBreakdown>) {
     let name_norm = fold_diacritics(&input.series_name);
     let titles_norm: Vec<String> = input
@@ -416,35 +516,36 @@ pub fn classify_series_detailed(
         *folded_tags.entry(fold_diacritics(k)).or_insert(0) += v;
     }
 
-    let mut best_pack = packs.pack_by_id("magazines").or_else(|| packs.packs.first());
+    let mut best_pack = compiled.default_idx.and_then(|idx| compiled.packs.get(idx));
     let mut best_score = f64::NEG_INFINITY;
     let mut best_priority = i32::MIN;
-    let mut breakdowns: Vec<PackScoreBreakdown> = Vec::with_capacity(packs.packs.len());
+    let mut breakdowns: Vec<PackScoreBreakdown> = Vec::with_capacity(compiled.packs.len());
 
-    for pack in &packs.packs {
+    for pack in &compiled.packs {
         let mut collection_score = 0.0f64;
         let mut tag_score = 0.0f64;
         let mut title_score = 0.0f64;
         let mut desc_score = 0.0f64;
         let mut penalty_score = 0.0f64;
         let mut hits: Vec<String> = Vec::new();
-        let is_default_pack = pack.id == "magazines";
+        let is_default_pack = pack.is_default;
 
-        for col in &pack.collections {
-            let col_lower = col.to_lowercase();
-            if let Some(&cnt) = input.collections.get(&col_lower) {
+        for col_lower in &pack.collections {
+            if let Some(&cnt) = input.collections.get(col_lower) {
                 let mult = ratio_multiplier(cnt, input.issue_count);
                 if mult > 0.0 {
-                    let add = collection_weight(&col_lower) * mult;
+                    let add = collection_weight(col_lower) * mult;
                     collection_score += add;
-                    hits.push(format!("col:{col_lower}({cnt}/{},{add:.2})", input.issue_count.max(1)));
+                    hits.push(format!(
+                        "col:{col_lower}({cnt}/{},{add:.2})",
+                        input.issue_count.max(1)
+                    ));
                 }
             }
         }
 
-        for ex_col in &pack.exclude_collections {
-            let col_lower = ex_col.to_lowercase();
-            if let Some(&cnt) = input.collections.get(&col_lower) {
+        for col_lower in &pack.exclude_collections {
+            if let Some(&cnt) = input.collections.get(col_lower) {
                 let mult = ratio_multiplier(cnt, input.issue_count);
                 if mult > 0.0 {
                     let pen = 10.0 * mult;
@@ -454,28 +555,29 @@ pub fn classify_series_detailed(
             }
         }
 
-        for tag in &pack.tags {
-            let tag_norm = fold_diacritics(tag);
-            if let Some(&cnt) = folded_tags.get(&tag_norm) {
+        for tag_norm in &pack.tags {
+            if let Some(&cnt) = folded_tags.get(tag_norm) {
                 let mult = ratio_multiplier(cnt, input.issue_count);
                 if mult > 0.0 {
                     let add = 3.5 * mult;
                     tag_score += add;
-                    hits.push(format!("tag:{tag_norm}({cnt}/{},{add:.2})", input.issue_count.max(1)));
+                    hits.push(format!(
+                        "tag:{tag_norm}({cnt}/{},{add:.2})",
+                        input.issue_count.max(1)
+                    ));
                 }
             }
         }
 
-        for kw in &pack.title_keywords {
-            let kw_norm = fold_diacritics(kw);
-            if contains_term(&name_norm, &kw_norm) {
+        for kw_norm in &pack.title_keywords {
+            if contains_term(&name_norm, kw_norm) {
                 let add = if is_default_pack { 1.5 } else { 7.0 };
                 title_score += add;
                 hits.push(format!("name:{kw_norm}(+{add:.2})"));
             } else if !titles_norm.is_empty() {
                 let matched = titles_norm
                     .iter()
-                    .filter(|t| contains_term(t, &kw_norm))
+                    .filter(|t| contains_term(t, kw_norm))
                     .count();
                 if matched > 0 {
                     let frac = matched as f64 / title_denom;
@@ -494,7 +596,7 @@ pub fn classify_series_detailed(
             if !descs_norm.is_empty() {
                 let matched = descs_norm
                     .iter()
-                    .filter(|d| contains_term(d, &kw_norm))
+                    .filter(|d| contains_term(d, kw_norm))
                     .count();
                 if matched > 0 {
                     let frac = matched as f64 / desc_denom;
@@ -512,16 +614,15 @@ pub fn classify_series_detailed(
         }
 
         // Weak keywords provide gentle reinforcement without hijacking a series on their own.
-        for kw in &pack.weak_title_keywords {
-            let kw_norm = fold_diacritics(kw);
-            if contains_term(&name_norm, &kw_norm) {
+        for kw_norm in &pack.weak_title_keywords {
+            if contains_term(&name_norm, kw_norm) {
                 let add = if is_default_pack { 0.5 } else { 1.5 };
                 title_score += add;
                 hits.push(format!("weak_name:{kw_norm}(+{add:.2})"));
             } else if !titles_norm.is_empty() {
                 let matched = titles_norm
                     .iter()
-                    .filter(|t| contains_term(t, &kw_norm))
+                    .filter(|t| contains_term(t, kw_norm))
                     .count();
                 let frac = matched as f64 / title_denom;
                 if matched > 0 && frac >= 0.5 {
@@ -535,15 +636,14 @@ pub fn classify_series_detailed(
             }
         }
 
-        for kw in &pack.exclude_keywords {
-            let kw_norm = fold_diacritics(kw);
-            if contains_term(&name_norm, &kw_norm) {
+        for kw_norm in &pack.exclude_keywords {
+            if contains_term(&name_norm, kw_norm) {
                 penalty_score -= 6.0;
                 hits.push(format!("ex_name:{kw_norm}(-6.00)"));
             } else if !titles_norm.is_empty() {
                 let matched = titles_norm
                     .iter()
-                    .filter(|t| contains_term(t, &kw_norm))
+                    .filter(|t| contains_term(t, kw_norm))
                     .count();
                 let frac = matched as f64 / title_denom;
                 if matched > 0 && frac >= 0.5 {
@@ -560,7 +660,12 @@ pub fn classify_series_detailed(
         let total = collection_score + tag_score + title_score + desc_score + penalty_score;
 
         // A non-default pack should not steal from `magazines` solely on weak hints.
-        let eligible = is_default_pack || (total > 0.0 && (collection_score > 0.0 || tag_score > 0.0 || title_score >= 3.0 || desc_score >= 1.5));
+        let eligible = is_default_pack
+            || (total > 0.0
+                && (collection_score > 0.0
+                    || tag_score > 0.0
+                    || title_score >= 3.0
+                    || desc_score >= 1.5));
 
         breakdowns.push(PackScoreBreakdown {
             pack_id: pack.id.clone(),
@@ -603,7 +708,7 @@ pub fn classify_series_detailed(
 
     let titles_joined = titles_norm.join(" ");
     let descs_joined = descs_norm.join(" ");
-    let categories = classify_categories(
+    let categories = classify_categories_compiled(
         &folded_tags,
         winner,
         &name_norm,
@@ -613,43 +718,56 @@ pub fn classify_series_detailed(
     (winner.id.clone(), categories, breakdowns)
 }
 
+/// Classifies a series and returns `(winning_pack_id, categories, sorted_pack_breakdowns)`.
+#[cfg(test)]
+pub fn classify_series_detailed(
+    input: &SeriesClassificationInput,
+    packs: &PacksConfig,
+) -> (String, Vec<String>, Vec<PackScoreBreakdown>) {
+    let compiled = CompiledPacksConfig::compile(packs);
+    classify_series_detailed_compiled(input, &compiled)
+}
+
+/// Classifies a series into `(content_type, categories)` using precompiled rules.
+pub fn classify_series_compiled(
+    input: &SeriesClassificationInput,
+    compiled: &CompiledPacksConfig,
+) -> (String, Vec<String>) {
+    let (pack_id, categories, _) = classify_series_detailed_compiled(input, compiled);
+    (pack_id, categories)
+}
+
 /// Classifies a series into `(content_type, categories)` using declarative `packs.toml` rules.
+#[cfg(test)]
 pub fn classify_series(
     input: &SeriesClassificationInput,
     packs: &PacksConfig,
 ) -> (String, Vec<String>) {
-    let (pack_id, categories, _) = classify_series_detailed(input, packs);
-    (pack_id, categories)
+    let compiled = CompiledPacksConfig::compile(packs);
+    classify_series_compiled(input, &compiled)
 }
 
-fn classify_categories(
+fn classify_categories_compiled(
     folded_tags: &HashMap<String, usize>,
-    pack: &crate::packs_config::PackConfig,
+    pack: &CompiledPack,
     name_norm: &str,
     titles_norm: &str,
     desc_norm: &str,
 ) -> Vec<String> {
     let mut scores: Vec<(&str, f64)> = Vec::new();
 
-    for cat in &pack.categories {
-        if cat.eq_ignore_ascii_case("General") {
-            continue;
-        }
-        let Some(keywords) = pack.category_rules.get(cat) else {
-            continue;
-        };
+    for (cat, keywords) in &pack.category_rules {
         let mut score = 0.0f64;
-        for kw in keywords {
-            let kw_norm = fold_diacritics(kw);
-            if let Some(&cnt) = folded_tags.get(&kw_norm) {
+        for kw_norm in keywords {
+            if let Some(&cnt) = folded_tags.get(kw_norm) {
                 score += 4.0 + (cnt.min(10) as f64) * 0.5;
             }
-            if contains_term(name_norm, &kw_norm) {
+            if contains_term(name_norm, kw_norm) {
                 score += 3.5;
-            } else if contains_term(titles_norm, &kw_norm) {
+            } else if contains_term(titles_norm, kw_norm) {
                 score += 1.5;
             }
-            if !desc_norm.is_empty() && contains_term(desc_norm, &kw_norm) {
+            if !desc_norm.is_empty() && contains_term(desc_norm, kw_norm) {
                 score += 1.0;
             }
         }
@@ -757,7 +875,9 @@ mod tests {
         let cfg = PacksConfig::load_default().unwrap();
         let boletin = SeriesClassificationInput {
             series_name: "Boletín Oficial de la República Argentina.".into(),
-            sample_titles: vec!["Boletín Oficial de la República Argentina. 1893 1ra sección".into()],
+            sample_titles: vec![
+                "Boletín Oficial de la República Argentina. 1893 1ra sección".into(),
+            ],
             issue_count: 50,
             ..Default::default()
         };
@@ -767,7 +887,10 @@ mod tests {
         let bollettino = SeriesClassificationInput {
             series_name: "Bollettino Ufficiale - Reg. Friuli Venezia Giulia".into(),
             collections: HashMap::from([("newsletters".into(), 50), ("magazine_rack".into(), 50)]),
-            tags: HashMap::from([("bollettino ufficiale".into(), 50), ("newsletters".into(), 50)]),
+            tags: HashMap::from([
+                ("bollettino ufficiale".into(), 50),
+                ("newsletters".into(), 50),
+            ]),
             sample_titles: vec!["Bollettino Ufficiale 2020".into()],
             issue_count: 50,
             ..Default::default()
@@ -811,8 +934,14 @@ mod tests {
 
         for (name, sample) in [
             ("DIY Information", "DIY Information 1990-01"),
-            ("Engadget DISTRO Magazine", "Engadget DISTRO Magazine Issue 1"),
-            ("Paranormal Underground Magazine", "Paranormal Underground Magazine Vol 2"),
+            (
+                "Engadget DISTRO Magazine",
+                "Engadget DISTRO Magazine Issue 1",
+            ),
+            (
+                "Paranormal Underground Magazine",
+                "Paranormal Underground Magazine Vol 2",
+            ),
             ("Literary Digest, The", "Literary Digest, The (1897-01-02)"),
         ] {
             let inp = SeriesClassificationInput {

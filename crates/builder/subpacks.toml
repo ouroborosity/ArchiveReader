@@ -38,7 +38,7 @@ default_installed = false
 min_issues = 5
 source_types = ["magazines", "newsletters", "catalogs"]
 match_categories = ["Science & Nature", "Science & Academic", "Electronics & Radio", "Electronics & Audio"]
-categories = ["Science & Nature", "Electronics & Radio", "Science & Academic", "General"]
+categories = ["Science & Nature", "Electronics & Radio", "Electronics & Audio", "Science & Academic", "General"]
 
 [[subpacks]]
 id = "movies-tv"
@@ -98,7 +98,7 @@ default_installed = false
 min_issues = 5
 source_types = ["magazines", "zines", "newsletters", "catalogs"]
 match_categories = ["Lifestyle & Hobbies", "DIY & Culture", "Clubs & Hobbies", "Home & Garden", "Fashion & Department", "Toys & Games", "Tools & Hardware"]
-categories = ["Lifestyle & Hobbies", "DIY & Culture", "Clubs & Hobbies", "Home & Garden", "Fashion & Department", "General"]
+categories = ["Lifestyle & Hobbies", "DIY & Culture", "Clubs & Hobbies", "Home & Garden", "Fashion & Department", "Toys & Games", "Tools & Hardware", "General"]
 
 [[subpacks]]
 id = "news-politics"

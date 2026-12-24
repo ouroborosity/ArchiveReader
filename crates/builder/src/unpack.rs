@@ -13,7 +13,11 @@ use std::sync::{
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
-const USER_AGENT: &str = concat!("ArchiveReaderBuilder/", env!("CARGO_PKG_VERSION"), " (https://github.com/ouroborosity/ArchiveReader; catalog builder)");
+const USER_AGENT: &str = concat!(
+    "ArchiveReaderBuilder/",
+    env!("CARGO_PKG_VERSION"),
+    " (https://github.com/ouroborosity/ArchiveReader; catalog builder)"
+);
 
 static JP2_ZIP_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)_jp2\.zip$").unwrap());
 static YEAR_RE: LazyLock<Regex> =
@@ -84,7 +88,10 @@ pub fn extract_sub_books_from_files(files: &[IAFileEntry]) -> Vec<ExtractedSubBo
             .and_then(|c| c.get(1).map(|m| m.as_str().to_string()));
 
         let replaced = base_name.replace('_', " ");
-        let mut clean_title = MULTI_SPACE_RE.replace_all(&replaced, " ").trim().to_string();
+        let mut clean_title = MULTI_SPACE_RE
+            .replace_all(&replaced, " ")
+            .trim()
+            .to_string();
         if let Some(year) = year_match {
             if !YEAR_RE.is_match(&clean_title) {
                 clean_title = format!("{clean_title} {year}");
@@ -256,6 +263,20 @@ pub async fn run_unpack_packs(
                     }
                 };
 
+                if res.status() == reqwest::StatusCode::NOT_FOUND
+                    || res.status() == reqwest::StatusCode::GONE
+                {
+                    eprintln!(
+                        "[unpack] {}: HTTP {} (marking permanently unavailable)",
+                        candidate.identifier,
+                        res.status()
+                    );
+                    checked.fetch_add(1, Ordering::Relaxed);
+                    let _ = tx
+                        .send(UnpackEvent::Checked(candidate.identifier.clone(), -1))
+                        .await;
+                    continue;
+                }
                 if !res.status().is_success() {
                     eprintln!("[unpack] {}: HTTP {}", candidate.identifier, res.status());
                     continue;
@@ -290,6 +311,19 @@ pub async fn run_unpack_packs(
                     let per_issue_dl =
                         (candidate.downloads as f64 / sub_books.len() as f64).round() as i64;
                     let per_issue_dl = per_issue_dl.max(1);
+                    let parent_date = candidate
+                        .raw_date
+                        .clone()
+                        .map(serde_json::Value::String);
+                    let parent_subject = candidate.tags.as_deref().map(|t| {
+                        serde_json::Value::String(
+                            t.split(',').map(str::trim).collect::<Vec<_>>().join("; "),
+                        )
+                    });
+                    let parent_desc = candidate
+                        .description
+                        .clone()
+                        .map(serde_json::Value::String);
 
                     let parsed_sub_issues: Vec<_> = sub_books
                         .iter()
@@ -297,6 +331,7 @@ pub async fn run_unpack_packs(
                             let raw = RawIAItem {
                                 identifier: format!("{}/{}", candidate.identifier, sb.sub_prefix),
                                 title: Some(serde_json::Value::String(sb.title.clone())),
+                                date: parent_date.clone(),
                                 collection: Some(serde_json::json!(collections)),
                                 downloads: Some(serde_json::Value::Number(per_issue_dl.into())),
                                 access_restricted_item: Some(serde_json::Value::String(
@@ -306,13 +341,21 @@ pub async fn run_unpack_packs(
                                         "false".to_string()
                                     },
                                 )),
+                                subject: parent_subject.clone(),
+                                description: parent_desc.clone(),
                                 ..Default::default()
                             };
-                            parse_ia_item(&raw)
+                            let mut parsed = parse_ia_item(&raw);
+                            if parsed.raw_date.is_none() {
+                                parsed.raw_date = candidate.raw_date.clone();
+                            }
+                            if parsed.description.is_none() {
+                                parsed.description = candidate.description.clone();
+                            }
+                            parsed
                         })
                         .collect();
 
-                    let issue_len = parsed_sub_issues.len();
                     let _ = tx
                         .send(UnpackEvent::Unpacked {
                             identifier: candidate.identifier.clone(),
@@ -320,19 +363,9 @@ pub async fn run_unpack_packs(
                             parsed_sub_issues,
                         })
                         .await;
-
-                    let cur_unpacked = unpacked_packs.fetch_add(1, Ordering::Relaxed) + 1;
-                    added_issues.fetch_add(issue_len, Ordering::Relaxed);
-
-                    if cur_unpacked % 25 == 0 || single_id {
-                        println!(
-                            "[unpack] {}: unpacked {} issues",
-                            candidate.identifier, issue_len
-                        );
-                    }
                 }
 
-                if cur_checked % 200 == 0 {
+                if cur_checked.is_multiple_of(200) {
                     let elapsed_min = started_at.elapsed().as_secs_f64() / 60.0;
                     println!(
                         "[unpack] progress: {}/{} checked, {} packs unpacked (+{} issues), elapsed {:.1}m",
@@ -355,7 +388,8 @@ pub async fn run_unpack_packs(
             UnpackEvent::Checked(id, count) => {
                 pending_checked.push((id, count));
                 if pending_checked.len() >= 50 {
-                    let _ = db.mark_packs_checked_batch(&pending_checked);
+                    db.mark_packs_checked_batch(&pending_checked)
+                        .map_err(|e| e.to_string())?;
                     pending_checked.clear();
                 }
             }
@@ -363,16 +397,18 @@ pub async fn run_unpack_packs(
                 identifier,
                 sub_count,
                 parsed_sub_issues,
-            } => match db.upsert_issues(&parsed_sub_issues) {
-                Ok(_) => {
-                    let _ = db.delete_issue_by_id(&identifier);
-                    let _ = db.mark_pack_checked(&identifier, sub_count);
+            } => match db.apply_unpacked_pack(&identifier, sub_count, &parsed_sub_issues) {
+                Ok(issue_len) => {
+                    let cur_unpacked = unpacked_packs.fetch_add(1, Ordering::Relaxed) + 1;
+                    added_issues.fetch_add(issue_len, Ordering::Relaxed);
+                    if cur_unpacked.is_multiple_of(25) || single_id {
+                        println!("[unpack] {}: unpacked {} issues", identifier, issue_len);
+                    }
                 }
                 Err(e) => {
                     eprintln!(
-                        "[unpack] failed to upsert {} sub-issues for {identifier}: {e}; keeping parent pack",
-                        parsed_sub_issues.len()
-                    );
+                            "[unpack] failed atomic unpack for {identifier}: {e}; parent pack preserved"
+                        );
                 }
             },
         }
@@ -388,11 +424,12 @@ pub async fn run_unpack_packs(
     }
 
     if !pending_checked.is_empty() {
-        let _ = db.mark_packs_checked_batch(&pending_checked);
+        db.mark_packs_checked_batch(&pending_checked)
+            .map_err(|e| e.to_string())?;
     }
     let final_unpacked = unpacked_packs.load(Ordering::Relaxed);
     if final_unpacked > 0 {
-        let _ = db.refresh_all_series_stats();
+        db.refresh_all_series_stats().map_err(|e| e.to_string())?;
     }
 
     let summary = UnpackSummary {
@@ -476,5 +513,71 @@ mod tests {
         assert_eq!(parsed.series_name, "OMNI");
         assert_eq!(parsed.pub_year, Some(1979));
         assert_eq!(parsed.pub_month, Some(8));
+    }
+
+    #[test]
+    fn apply_unpacked_pack_is_atomic_and_replaces_parent() {
+        let base_dir = std::env::temp_dir().join(format!(
+            "ar_atomic_unpack_{}_{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let paths = archive_core::paths::AppPaths::from_data_dir(base_dir.clone());
+        let mut db = CatalogDb::open(paths).unwrap();
+
+        let parent = parse_ia_item(&RawIAItem {
+            identifier: "omni-pack".into(),
+            title: Some(json!("OMNI Pack")),
+            collection: Some(json!(["magazine_packs"])),
+            downloads: Some(json!(200)),
+            ..Default::default()
+        });
+        db.upsert_issues(&[parent]).unwrap();
+
+        let sub1 = parse_ia_item(&RawIAItem {
+            identifier: "omni-pack/sub_1".into(),
+            title: Some(json!("OMNI 1979 08")),
+            ..Default::default()
+        });
+        let sub2 = parse_ia_item(&RawIAItem {
+            identifier: "omni-pack/sub_2".into(),
+            title: Some(json!("OMNI 1979 09")),
+            ..Default::default()
+        });
+        db.apply_unpacked_pack("omni-pack", 2, &[sub1, sub2])
+            .unwrap();
+
+        let parent_exists: i64 = db
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM issues WHERE identifier = 'omni-pack'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(parent_exists, 0);
+
+        let sub_count: i64 = db
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM issues WHERE identifier LIKE 'omni-pack/%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(sub_count, 2);
+
+        let checked_subfile: i64 = db
+            .conn
+            .query_row(
+                "SELECT subfile_count FROM unpacked_packs WHERE identifier = 'omni-pack'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(checked_subfile, 2);
+
+        drop(db);
+        let _ = std::fs::remove_dir_all(&base_dir);
     }
 }

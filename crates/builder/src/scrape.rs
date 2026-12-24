@@ -50,6 +50,19 @@ fn days_ago_iso_date(days: i64) -> String {
         .to_string()
 }
 
+/// Guard against pruning the staging DB when an IA scrape returns an unexpectedly truncated result.
+pub fn should_prune_roots(seen_root_count: usize, existing_root_count: i64) -> bool {
+    if seen_root_count == 0 {
+        return false;
+    }
+    let existing = existing_root_count.max(0) as usize;
+    if existing < 1000 {
+        return true;
+    }
+    seen_root_count >= 1000 && seen_root_count >= existing / 2
+}
+
+#[allow(clippy::too_many_arguments)]
 pub async fn run_scrape(
     db: &mut CatalogDb,
     packs_cfg: &PacksConfig,
@@ -58,6 +71,7 @@ pub async fn run_scrape(
     pack_filter: Option<&str>,
     unpack_max_minutes: Option<u64>,
     unpack_concurrency: Option<usize>,
+    no_compact: bool,
 ) -> Result<(), String> {
     let sources: Vec<String> = if let Some(pack_id) = pack_filter {
         let pack = packs_cfg
@@ -266,8 +280,8 @@ pub async fn run_scrape(
 
     let mut pruned_issues = 0usize;
     if track_for_prune && all_sources_completed {
-        let (existing_issues, _) = db.get_catalog_counts().unwrap_or((0, 0));
-        if !seen_root_ids.is_empty() && (seen_root_ids.len() >= 1000 || existing_issues < 1000) {
+        let existing_roots = db.get_root_issue_count().unwrap_or(0);
+        if should_prune_roots(seen_root_ids.len(), existing_roots) {
             let (del_issues, del_packs) = db
                 .prune_missing_root_identifiers(&seen_root_ids)
                 .map_err(|e| e.to_string())?;
@@ -280,14 +294,21 @@ pub async fn run_scrape(
             }
         } else {
             eprintln!(
-                "[builder] Warning: skipping prune (seen {} root items vs {} existing issues).",
+                "[builder] Warning: skipping prune (seen {} root items vs {} existing roots).",
                 seen_root_ids.len(),
-                existing_issues
+                existing_roots
             );
         }
     }
 
     if mode != ScrapeMode::Backfill {
+        // Classify series before unpack so newly scraped newspapers are excluded from unpacking.
+        if imported_this_run > 0 || pruned_issues > 0 {
+            println!("[builder] Refreshing series stats & classifying before unpack...");
+            db.refresh_all_series_stats().map_err(|e| e.to_string())?;
+            db.reclassify_all_series(packs_cfg)
+                .map_err(|e| e.to_string())?;
+        }
         let unpack_res = run_unpack_packs(
             db,
             UnpackOptions {
@@ -301,6 +322,34 @@ pub async fn run_scrape(
             println!("[builder] Re-organizing, classifying & folding stragglers...");
             db.reorganize_catalog(packs_cfg)
                 .map_err(|e| e.to_string())?;
+            if !no_compact {
+                println!("[builder] Compacting staging DB...");
+                let (_, _, total_bytes) = db.compact_database().map_err(|e| e.to_string())?;
+                let (issue_count, series_count) =
+                    db.get_catalog_counts().map_err(|e| e.to_string())?;
+                println!(
+                    "[builder] Done: {} issues across {} series ({:.1} MB)",
+                    issue_count,
+                    series_count,
+                    total_bytes as f64 / (1024.0 * 1024.0)
+                );
+            } else {
+                let (issue_count, series_count) =
+                    db.get_catalog_counts().map_err(|e| e.to_string())?;
+                println!(
+                    "[builder] Done (skipped compact): {} issues across {} series",
+                    issue_count, series_count
+                );
+            }
+        } else {
+            println!("[builder] No new items or packs found.");
+        }
+    } else if imported_this_run > 0 {
+        println!("[builder] Refreshing series stats & classifying...");
+        db.refresh_all_series_stats().map_err(|e| e.to_string())?;
+        db.reclassify_all_series(packs_cfg)
+            .map_err(|e| e.to_string())?;
+        if !no_compact {
             println!("[builder] Compacting staging DB...");
             let (_, _, total_bytes) = db.compact_database().map_err(|e| e.to_string())?;
             let (issue_count, series_count) = db.get_catalog_counts().map_err(|e| e.to_string())?;
@@ -310,26 +359,26 @@ pub async fn run_scrape(
                 series_count,
                 total_bytes as f64 / (1024.0 * 1024.0)
             );
-        } else {
-            println!("[builder] No new items or packs found.");
         }
-    } else if imported_this_run > 0 {
-        println!("[builder] Refreshing series stats & classifying...");
-        db.refresh_all_series_stats().map_err(|e| e.to_string())?;
-        db.reclassify_all_series(packs_cfg)
-            .map_err(|e| e.to_string())?;
-        println!("[builder] Compacting staging DB...");
-        let (_, _, total_bytes) = db.compact_database().map_err(|e| e.to_string())?;
-        let (issue_count, series_count) = db.get_catalog_counts().map_err(|e| e.to_string())?;
-        println!(
-            "[builder] Done: {} issues across {} series ({:.1} MB)",
-            issue_count,
-            series_count,
-            total_bytes as f64 / (1024.0 * 1024.0)
-        );
     } else {
         println!("[builder] No new items found.");
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prune_guard_rejects_empty_or_truncated_scrapes() {
+        assert!(!should_prune_roots(0, 0));
+        assert!(!should_prune_roots(0, 500));
+        assert!(should_prune_roots(400, 500));
+        assert!(!should_prune_roots(999, 1000));
+        assert!(!should_prune_roots(4999, 10_000));
+        assert!(should_prune_roots(5000, 10_000));
+        assert!(should_prune_roots(9800, 10_000));
+    }
 }

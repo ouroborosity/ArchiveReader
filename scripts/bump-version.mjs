@@ -51,7 +51,7 @@ function detectEol(content) {
 }
 
 function readCargoWorkspaceVersion(content) {
-  const sectionMatch = content.match(/^\[workspace\.package\][ \t]*\r?\n([\s\S]*?)(?=^\[|\s*$)/m);
+  const sectionMatch = content.match(/^\[workspace\.package\][ \t]*\r?\n([\s\S]*?)(?=^\[|(?![\s\S]))/m);
   if (!sectionMatch) {
     fail('Could not find [workspace.package] section in Cargo.toml');
   }
@@ -65,7 +65,7 @@ function readCargoWorkspaceVersion(content) {
 function updateCargoWorkspaceVersion(content, nextVersion) {
   let replaced = false;
   const updated = content.replace(
-    /(^\[workspace\.package\][ \t]*\r?\n)([\s\S]*?)(?=^\[|\s*$)/m,
+    /(^\[workspace\.package\][ \t]*\r?\n)([\s\S]*?)(?=^\[|(?![\s\S]))/m,
     (full, header, body) => {
       const nextBody = body.replace(/^(version\s*=\s*)"[^"]+"/m, (_, prefix) => {
         replaced = true;
@@ -80,13 +80,51 @@ function updateCargoWorkspaceVersion(content, nextVersion) {
   return updated;
 }
 
+function readCargoLockPackageVersion(lockContent, pkgName) {
+  const re = new RegExp(
+    `\\[\\[package\\]\\]\\r?\\nname\\s*=\\s*"${pkgName}"\\r?\\nversion\\s*=\\s*"([^"]+)"`,
+    'm'
+  );
+  const m = lockContent.match(re);
+  return m ? m[1] : null;
+}
+
 function readAllVersions() {
-  return [
+  const entries = [
     { file: 'Cargo.toml', version: readCargoWorkspaceVersion(fs.readFileSync(CARGO_TOML_PATH, 'utf8')) },
     { file: 'src-tauri/tauri.conf.json', version: readJson(TAURI_CONF_PATH).version },
     { file: 'package.json', version: readJson(ROOT_PKG_PATH).version },
     { file: 'client/package.json', version: readJson(CLIENT_PKG_PATH).version },
   ];
+
+  if (fs.existsSync(ROOT_LOCK_PATH)) {
+    const lock = readJson(ROOT_LOCK_PATH);
+    entries.push({ file: 'package-lock.json', version: lock.version });
+    if (lock.packages && lock.packages['']) {
+      entries.push({ file: 'package-lock.json (packages[""])', version: lock.packages[''].version });
+    }
+  }
+  if (fs.existsSync(CLIENT_LOCK_PATH)) {
+    const lock = readJson(CLIENT_LOCK_PATH);
+    entries.push({ file: 'client/package-lock.json', version: lock.version });
+    if (lock.packages && lock.packages['']) {
+      entries.push({
+        file: 'client/package-lock.json (packages[""])',
+        version: lock.packages[''].version,
+      });
+    }
+  }
+  if (fs.existsSync(CARGO_LOCK_PATH)) {
+    const cargoLock = fs.readFileSync(CARGO_LOCK_PATH, 'utf8');
+    for (const crateName of ['archive-core', 'archive-builder', 'archive-reader']) {
+      entries.push({
+        file: `Cargo.lock (${crateName})`,
+        version: readCargoLockPackageVersion(cargoLock, crateName),
+      });
+    }
+  }
+
+  return entries;
 }
 
 function checkVersions(expectedRaw) {
@@ -213,9 +251,20 @@ function main() {
   const cargoRaw = fs.readFileSync(CARGO_TOML_PATH, 'utf8');
   const current = readCargoWorkspaceVersion(cargoRaw);
   const next = computeNextVersion(current, positional[0]);
+  // Validate Android versionCode constraints before mutating any file
+  semverToAndroidVersionCode(next);
 
   if (next === current) {
     fail(`Target version ${next} is already the current version.`);
+  }
+
+  // Validate Cargo.toml update pattern and required JSON files before mutating
+  const updatedCargo = updateCargoWorkspaceVersion(cargoRaw, next);
+  for (const required of [TAURI_CONF_PATH, ROOT_PKG_PATH, CLIENT_PKG_PATH]) {
+    if (!fs.existsSync(required)) {
+      fail(`Required file is missing: ${required}`);
+    }
+    readJson(required);
   }
 
   const tag = `v${next}`;
@@ -231,7 +280,6 @@ function main() {
   }
 
   // Update Cargo.toml ([workspace.package] only)
-  const updatedCargo = updateCargoWorkspaceVersion(cargoRaw, next);
   fs.writeFileSync(CARGO_TOML_PATH, updatedCargo, 'utf8');
 
   // Update JSON manifests and lockfiles

@@ -1,8 +1,6 @@
-use archive_core::packs::{validate_pack_id, PackMeta};
+use archive_core::packs::validate_pack_id;
 use serde::Deserialize;
 use std::collections::HashMap;
-use std::fs;
-use std::path::Path;
 
 const DEFAULT_PACKS_TOML: &str = include_str!("../packs.toml");
 
@@ -14,11 +12,15 @@ pub struct SourcesConfig {
 #[derive(Debug, Clone, Deserialize)]
 pub struct PackConfig {
     pub id: String,
+    #[allow(dead_code)]
     pub label: String,
+    #[allow(dead_code)]
     pub description: String,
     #[serde(default)]
+    #[allow(dead_code)]
     pub default_installed: bool,
     #[serde(default = "default_true")]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub export: bool,
     #[serde(default)]
     pub priority: i32,
@@ -44,18 +46,6 @@ fn default_true() -> bool {
     true
 }
 
-impl PackConfig {
-    pub fn to_pack_meta(&self) -> PackMeta {
-        PackMeta {
-            id: self.id.clone(),
-            label: self.label.clone(),
-            description: self.description.clone(),
-            default_installed: self.default_installed,
-            categories: self.categories.clone(),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Deserialize)]
 pub struct PacksConfig {
     pub sources: SourcesConfig,
@@ -65,12 +55,6 @@ pub struct PacksConfig {
 impl PacksConfig {
     pub fn load_default() -> Result<Self, String> {
         Self::parse_toml(DEFAULT_PACKS_TOML)
-    }
-
-    pub fn load_from_path(path: &Path) -> Result<Self, String> {
-        let content = fs::read_to_string(path)
-            .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
-        Self::parse_toml(&content)
     }
 
     pub fn parse_toml(raw: &str) -> Result<Self, String> {
@@ -86,6 +70,7 @@ impl PacksConfig {
         self.packs.iter().find(|p| p.id == id)
     }
 
+    #[cfg(test)]
     pub fn exported_packs(&self) -> Vec<&PackConfig> {
         self.packs.iter().filter(|p| p.export).collect()
     }
@@ -107,7 +92,14 @@ mod tests {
             .collect();
         assert_eq!(
             exported,
-            vec!["magazines", "pulps", "comics", "zines", "newsletters", "catalogs"]
+            vec![
+                "magazines",
+                "pulps",
+                "comics",
+                "zines",
+                "newsletters",
+                "catalogs"
+            ]
         );
 
         let magazines = cfg.pack_by_id("magazines").unwrap();

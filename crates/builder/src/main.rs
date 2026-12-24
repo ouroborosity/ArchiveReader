@@ -10,12 +10,121 @@ mod unpack;
 use archive_core::packs::validate_pack_id;
 use archive_core::paths::AppPaths;
 use catalog_db::{CatalogDb, AUTO_MERGE_MIN_SCORE};
+use clap::{Parser, Subcommand};
 use export::export_catalog_release;
 use packs_config::PacksConfig;
 use scrape::{run_scrape, ScrapeMode};
 use std::path::PathBuf;
 use subpacks_config::SubpacksConfig;
 use unpack::{run_unpack_packs, UnpackOptions};
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "archive-builder",
+    version,
+    about = "Catalog scraper, unpacker, classifier, and exporter for ArchiveReader"
+)]
+struct Cli {
+    /// Override path to the staging SQLite database (defaults to data/catalog-staging.db)
+    #[arg(long, global = true, value_name = "PATH")]
+    db: Option<PathBuf>,
+
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Print status and counts for the staging database
+    Status,
+    /// Scrape Internet Archive collections, unpack packs, and reorganize
+    Sync {
+        /// Force a full scrape instead of incremental
+        #[arg(long)]
+        full: bool,
+        /// Reset scrape cursors before starting
+        #[arg(long)]
+        reset: bool,
+        /// Limit unpack duration in minutes (0 = unlimited)
+        #[arg(long, value_name = "N")]
+        max_minutes: Option<u64>,
+        /// Unpack concurrency level (1-40)
+        #[arg(long, value_name = "N")]
+        concurrency: Option<usize>,
+        /// Restrict scrape to a single pack's source collections from packs.toml
+        #[arg(long, value_name = "ID")]
+        pack: Option<String>,
+        /// Skip compacting the staging database at the end of sync
+        #[arg(long)]
+        no_compact: bool,
+    },
+    /// Unpack multi-issue magazine_packs items into sub-issues
+    Unpack {
+        /// Unpack a single item identifier
+        #[arg(long, value_name = "ID")]
+        id: Option<String>,
+        /// Maximum number of candidate packs to check
+        #[arg(long, value_name = "N")]
+        limit: Option<usize>,
+        /// Unpack concurrency level (1-40)
+        #[arg(long, value_name = "N")]
+        concurrency: Option<usize>,
+        /// Time budget in minutes (0 = unlimited)
+        #[arg(long, value_name = "N")]
+        max_minutes: Option<u64>,
+        /// Re-check previously checked pack identifiers
+        #[arg(long)]
+        force: bool,
+    },
+    /// Backfill tags, descriptions, languages, and publishers without resetting dates
+    Backfill {
+        /// Restrict backfill to a single pack's source collections from packs.toml
+        #[arg(long, value_name = "ID")]
+        pack: Option<String>,
+    },
+    /// Re-parse titles/dates, classify series, and fold obvious stragglers
+    Reorganize,
+    /// Reclassify all series into packs and categories
+    Reclassify,
+    /// Audit classification scores and transitions without modifying the database
+    ClassifyAudit {
+        /// Audit a single series ID
+        #[arg(long, value_name = "ID")]
+        series: Option<String>,
+        /// Filter report to series entering or leaving this pack ID
+        #[arg(long, value_name = "ID")]
+        pack: Option<String>,
+        /// Only show borderline series where the margin to runner-up <= --margin
+        #[arg(long)]
+        borderline: bool,
+        /// Score margin threshold for --borderline
+        #[arg(long, default_value_t = 2.0, value_name = "F")]
+        margin: f64,
+        /// Maximum number of entries to print
+        #[arg(long, default_value_t = 25, value_name = "N")]
+        limit: usize,
+    },
+    /// Report candidate straggler series merges above a minimum score
+    MergeReport {
+        /// Minimum score threshold for proposed merges
+        #[arg(long, default_value_t = AUTO_MERGE_MIN_SCORE, value_name = "N")]
+        min_score: i32,
+        /// Maximum number of proposals to print
+        #[arg(long, value_name = "N")]
+        limit: Option<usize>,
+    },
+    /// Drop FTS tables and VACUUM the staging database
+    Compact,
+    /// Export standalone gzipped catalog pack DBs and catalog-manifest.json
+    Export {
+        /// Base URL prefix for pack download URLs in catalog-manifest.json
+        #[arg(long, value_name = "URL")]
+        base_url: Option<String>,
+        /// Export only a single sub-pack ID from subpacks.toml (merges into existing manifest if present)
+        #[arg(long, value_name = "ID")]
+        pack: Option<String>,
+    },
+}
 
 fn print_status(db: &CatalogDb) {
     let (issues, series) = db.get_catalog_counts().unwrap_or((0, 0));
@@ -37,10 +146,29 @@ fn print_status(db: &CatalogDb) {
     println!("{}", serde_json::to_string_pretty(&out).unwrap());
 }
 
+fn validate_optional_pack(pack: &Option<String>) -> Result<(), String> {
+    if let Some(ref pid) = pack {
+        validate_pack_id(pid)?;
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let command = args.first().map(|s| s.as_str()).unwrap_or("status");
+    let cli = Cli::parse();
+    let command = cli.command.unwrap_or(Command::Status);
+
+    let pack_to_validate = match &command {
+        Command::Sync { pack, .. }
+        | Command::Backfill { pack }
+        | Command::ClassifyAudit { pack, .. }
+        | Command::Export { pack, .. } => pack.clone(),
+        _ => None,
+    };
+    if let Err(e) = validate_optional_pack(&pack_to_validate) {
+        eprintln!("{e}");
+        std::process::exit(1);
+    }
 
     let paths = AppPaths::resolve();
     if let Err(e) = paths.ensure_dirs() {
@@ -56,28 +184,8 @@ async fn main() {
         }
     };
 
-    let pack_flag = args
-        .iter()
-        .find_map(|a| a.strip_prefix("--pack="))
-        .map(|s| s.to_string());
-    if let Some(ref pid) = pack_flag {
-        if let Err(e) = validate_pack_id(pid) {
-            eprintln!("{e}");
-            std::process::exit(1);
-        }
-    }
-
-    let db_override = args
-        .iter()
-        .find_map(|a| a.strip_prefix("--db="))
-        .map(PathBuf::from);
-    let target_db_path = if let Some(p) = db_override {
-        p
-    } else if let Some(ref pid) = pack_flag {
-        paths.data_dir.join(format!("catalog-staging-{pid}.db"))
-    } else {
-        paths.staging_db_path()
-    };
+    // Always default to staging DB unless --db is explicitly provided.
+    let target_db_path = cli.db.unwrap_or_else(|| paths.staging_db_path());
 
     let mut db = match CatalogDb::open_at(paths, target_db_path.clone()) {
         Ok(db) => db,
@@ -88,25 +196,21 @@ async fn main() {
     };
 
     match command {
-        "status" => print_status(&db),
-        "sync" => {
-            let force_full = args.iter().any(|a| a == "--full");
-            let reset_cursor = args.iter().any(|a| a == "--reset");
-            let max_minutes = args
-                .iter()
-                .find_map(|a| a.strip_prefix("--max-minutes="))
-                .and_then(|s| s.parse::<u64>().ok());
-            let concurrency = args
-                .iter()
-                .find_map(|a| a.strip_prefix("--concurrency="))
-                .and_then(|s| s.parse::<usize>().ok());
-
+        Command::Status => print_status(&db),
+        Command::Sync {
+            full,
+            reset,
+            max_minutes,
+            concurrency,
+            pack,
+            no_compact,
+        } => {
             let has_full = db
                 .get_sync_state("last_full_sync_date")
                 .ok()
                 .flatten()
                 .is_some_and(|s| !s.is_empty());
-            let mode = if force_full || !has_full {
+            let mode = if full || !has_full {
                 ScrapeMode::Full
             } else {
                 ScrapeMode::Incremental
@@ -115,10 +219,11 @@ async fn main() {
                 &mut db,
                 &packs_cfg,
                 mode,
-                reset_cursor,
-                pack_flag.as_deref(),
+                reset,
+                pack.as_deref(),
                 max_minutes,
                 concurrency,
+                no_compact,
             )
             .await
             {
@@ -126,15 +231,16 @@ async fn main() {
                 std::process::exit(1);
             }
         }
-        "backfill" => {
+        Command::Backfill { pack } => {
             if let Err(e) = run_scrape(
                 &mut db,
                 &packs_cfg,
                 ScrapeMode::Backfill,
                 false,
-                pack_flag.as_deref(),
+                pack.as_deref(),
                 None,
                 None,
+                false,
             )
             .await
             {
@@ -142,7 +248,7 @@ async fn main() {
                 std::process::exit(1);
             }
         }
-        "reclassify" => match db.reclassify_all_series(&packs_cfg) {
+        Command::Reclassify => match db.reclassify_all_series(&packs_cfg) {
             Ok(summary) => {
                 println!("{}", serde_json::to_string_pretty(&summary).unwrap());
             }
@@ -151,72 +257,48 @@ async fn main() {
                 std::process::exit(1);
             }
         },
-        "classify-audit" => {
-            let series_filter = args
-                .iter()
-                .find_map(|a| a.strip_prefix("--series="));
-            let audit_pack = args
-                .iter()
-                .find_map(|a| a.strip_prefix("--pack="));
-            let borderline_only = args.iter().any(|a| a == "--borderline");
-            let margin = args
-                .iter()
-                .find_map(|a| a.strip_prefix("--margin="))
-                .and_then(|s| s.parse::<f64>().ok())
-                .unwrap_or(2.0);
-            let limit = args
-                .iter()
-                .find_map(|a| a.strip_prefix("--limit="))
-                .and_then(|s| s.parse::<usize>().ok())
-                .unwrap_or(25);
-            match db.audit_classifications(
-                &packs_cfg,
-                series_filter,
-                audit_pack,
-                borderline_only,
-                margin,
-                limit,
-            ) {
-                Ok(report) => {
-                    println!("{}", serde_json::to_string_pretty(&report).unwrap());
-                }
-                Err(e) => {
-                    eprintln!("{e}");
-                    std::process::exit(1);
-                }
+        Command::ClassifyAudit {
+            series,
+            pack,
+            borderline,
+            margin,
+            limit,
+        } => match db.audit_classifications(
+            &packs_cfg,
+            series.as_deref(),
+            pack.as_deref(),
+            borderline,
+            margin,
+            limit,
+        ) {
+            Ok(report) => {
+                println!("{}", serde_json::to_string_pretty(&report).unwrap());
             }
-        }
-        "merge-report" => {
-            let min_score = args
-                .iter()
-                .find_map(|a| a.strip_prefix("--min-score="))
-                .and_then(|s| s.parse::<i32>().ok())
-                .unwrap_or(AUTO_MERGE_MIN_SCORE);
-            let limit = args
-                .iter()
-                .find_map(|a| a.strip_prefix("--limit="))
-                .and_then(|s| s.parse::<usize>().ok());
-            match db.propose_straggler_merges(min_score) {
-                Ok(mut proposals) => {
-                    let total = proposals.len();
-                    if let Some(lim) = limit {
-                        proposals.truncate(lim);
-                    }
-                    let out = serde_json::json!({
-                        "minScore": min_score,
-                        "totalProposed": total,
-                        "shown": proposals.len(),
-                        "merges": proposals,
-                    });
-                    println!("{}", serde_json::to_string_pretty(&out).unwrap());
-                }
-                Err(e) => {
-                    eprintln!("{e}");
-                    std::process::exit(1);
-                }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
             }
-        }
-        "reorganize" => {
+        },
+        Command::MergeReport { min_score, limit } => match db.propose_straggler_merges(min_score) {
+            Ok(mut proposals) => {
+                let total = proposals.len();
+                if let Some(lim) = limit {
+                    proposals.truncate(lim);
+                }
+                let out = serde_json::json!({
+                    "minScore": min_score,
+                    "totalProposed": total,
+                    "shown": proposals.len(),
+                    "merges": proposals,
+                });
+                println!("{}", serde_json::to_string_pretty(&out).unwrap());
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        },
+        Command::Reorganize => {
             println!("Re-organizing {}...", db.db_path.display());
             match db.reorganize_catalog(&packs_cfg) {
                 Ok((reorganized, series_count)) => {
@@ -233,7 +315,7 @@ async fn main() {
                 }
             }
         }
-        "compact" => match db.compact_database() {
+        Command::Compact => match db.compact_database() {
             Ok((db_bytes, wal_bytes, total_bytes)) => {
                 let mb = ((total_bytes as f64 / (1024.0 * 1024.0)) * 100.0).round() / 100.0;
                 println!(
@@ -246,7 +328,7 @@ async fn main() {
                 std::process::exit(1);
             }
         },
-        "export" => {
+        Command::Export { base_url, pack } => {
             let subpacks_cfg = match SubpacksConfig::load_default() {
                 Ok(cfg) => cfg,
                 Err(e) => {
@@ -254,40 +336,24 @@ async fn main() {
                     std::process::exit(1);
                 }
             };
-            let base_url = args
-                .iter()
-                .find_map(|a| a.strip_prefix("--base-url="))
-                .map(|s| s.to_string());
             if let Err(e) = export_catalog_release(
                 &db,
                 &subpacks_cfg,
                 None,
                 base_url.as_deref(),
-                pack_flag.as_deref(),
+                pack.as_deref(),
             ) {
                 eprintln!("{e}");
                 std::process::exit(1);
             }
         }
-        "unpack" => {
-            let id = args
-                .iter()
-                .find_map(|a| a.strip_prefix("--id="))
-                .map(|s| s.to_string());
-            let limit = args
-                .iter()
-                .find_map(|a| a.strip_prefix("--limit="))
-                .and_then(|s| s.parse::<usize>().ok());
-            let concurrency = args
-                .iter()
-                .find_map(|a| a.strip_prefix("--concurrency="))
-                .and_then(|s| s.parse::<usize>().ok());
-            let max_minutes = args
-                .iter()
-                .find_map(|a| a.strip_prefix("--max-minutes="))
-                .and_then(|s| s.parse::<u64>().ok());
-            let force = args.iter().any(|a| a == "--force");
-
+        Command::Unpack {
+            id,
+            limit,
+            concurrency,
+            max_minutes,
+            force,
+        } => {
             if let Err(e) = run_unpack_packs(
                 &mut db,
                 UnpackOptions {
@@ -304,11 +370,78 @@ async fn main() {
                 std::process::exit(1);
             }
         }
-        _ => {
-            eprintln!(
-                "Unknown command \"{command}\". Available: status | sync [--full] [--reset] [--max-minutes=N] [--pack=ID] | backfill [--pack=ID] | reclassify [--db=PATH] | classify-audit [--series=ID] [--pack=ID] [--borderline] [--margin=F] [--limit=N] [--db=PATH] | merge-report [--min-score=N] [--limit=N] [--db=PATH] | unpack [--id=ID] [--limit=N] [--concurrency=N] [--max-minutes=N] [--force] | reorganize [--db=PATH] | compact [--db=PATH] | export [--base-url=URL] [--pack=ID] [--db=PATH]"
-            );
-            std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clap_parses_subcommands_and_global_db() {
+        let cli = Cli::try_parse_from(["archive-builder"]).unwrap();
+        assert!(cli.command.is_none());
+        assert!(cli.db.is_none());
+
+        let cli = Cli::try_parse_from([
+            "archive-builder",
+            "--db",
+            "custom.db",
+            "sync",
+            "--full",
+            "--reset",
+            "--no-compact",
+            "--max-minutes=30",
+            "--concurrency=8",
+            "--pack=magazines",
+        ])
+        .unwrap();
+        assert_eq!(cli.db, Some(PathBuf::from("custom.db")));
+        match cli.command {
+            Some(Command::Sync {
+                full,
+                reset,
+                no_compact,
+                max_minutes,
+                concurrency,
+                pack,
+            }) => {
+                assert!(full);
+                assert!(reset);
+                assert!(no_compact);
+                assert_eq!(max_minutes, Some(30));
+                assert_eq!(concurrency, Some(8));
+                assert_eq!(pack.as_deref(), Some("magazines"));
+            }
+            other => panic!("unexpected command: {other:?}"),
         }
+
+        let cli = Cli::try_parse_from([
+            "archive-builder",
+            "classify-audit",
+            "--pack=pulps",
+            "--borderline",
+            "--margin=1.5",
+            "--limit=10",
+        ])
+        .unwrap();
+        assert!(cli.db.is_none());
+        match cli.command {
+            Some(Command::ClassifyAudit {
+                pack,
+                borderline,
+                margin,
+                limit,
+                ..
+            }) => {
+                assert_eq!(pack.as_deref(), Some("pulps"));
+                assert!(borderline);
+                assert!((margin - 1.5).abs() < f64::EPSILON);
+                assert_eq!(limit, 10);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        assert!(Cli::try_parse_from(["archive-builder", "unknown-cmd"]).is_err());
     }
 }

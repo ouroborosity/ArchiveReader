@@ -1,6 +1,6 @@
 use crate::classify::{
-    classify_series, classify_series_detailed, PackScoreBreakdown, SeriesClassificationInput,
-    MAX_SERIES_TAGS,
+    classify_series_compiled, classify_series_detailed_compiled, CompiledPacksConfig,
+    PackScoreBreakdown, SeriesClassificationInput, MAX_SERIES_TAGS,
 };
 use crate::packs_config::PacksConfig;
 use crate::parser::parse_ia_item;
@@ -32,11 +32,12 @@ pub struct CatalogDb {
 #[derive(Debug, Clone)]
 pub struct PackCandidateRow {
     pub identifier: String,
-    pub series_id: String,
-    pub title: String,
     pub downloads: i64,
     pub access_restricted: i64,
     pub collections_json: String,
+    pub raw_date: Option<String>,
+    pub tags: Option<String>,
+    pub description: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -135,9 +136,7 @@ fn levenshtein_bounded(a: &str, b: &str, max_dist: usize) -> Option<usize> {
         let mut row_min = curr[0];
         for (j, &cb) in b_chars.iter().enumerate() {
             let cost = if ca == cb { 0 } else { 1 };
-            curr[j + 1] = (prev[j + 1] + 1)
-                .min(curr[j] + 1)
-                .min(prev[j] + cost);
+            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
             if curr[j + 1] < row_min {
                 row_min = curr[j + 1];
             }
@@ -183,6 +182,7 @@ fn ensure_v2_columns(conn: &Connection) -> rusqlite::Result<()> {
 }
 
 impl CatalogDb {
+    #[cfg(test)]
     pub fn open(paths: AppPaths) -> rusqlite::Result<Self> {
         let db_path = paths.staging_db_path();
         Self::open_at(paths, db_path)
@@ -204,6 +204,7 @@ impl CatalogDb {
         conn.execute_batch(archive_core::schema::CATALOG_PACK_TABLES_SQL)?;
         conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS idx_issues_date ON issues(series_id, pub_year, pub_month);
+             CREATE INDEX IF NOT EXISTS idx_issues_downloads ON issues(downloads DESC);
 
              CREATE TABLE IF NOT EXISTS series_aliases (
                alias_slug TEXT PRIMARY KEY,
@@ -229,11 +230,9 @@ impl CatalogDb {
 
     pub fn get_sync_state(&self, key: &str) -> rusqlite::Result<Option<String>> {
         self.conn
-            .query_row(
-                "SELECT value FROM sync_state WHERE key = ?",
-                [key],
-                |row| row.get(0),
-            )
+            .query_row("SELECT value FROM sync_state WHERE key = ?", [key], |row| {
+                row.get(0)
+            })
             .optional()
     }
 
@@ -246,10 +245,18 @@ impl CatalogDb {
         Ok(())
     }
 
+    pub fn get_root_issue_count(&self) -> rusqlite::Result<i64> {
+        self.conn.query_row(
+            "SELECT COUNT(DISTINCT CASE WHEN instr(identifier, '/') > 0 THEN substr(identifier, 1, instr(identifier, '/') - 1) ELSE identifier END) FROM issues",
+            [],
+            |r| r.get(0),
+        )
+    }
+
     pub fn get_catalog_counts(&self) -> rusqlite::Result<(i64, i64)> {
-        let issue_count: i64 =
-            self.conn
-                .query_row("SELECT COUNT(*) FROM issues", [], |r| r.get(0))?;
+        let issue_count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM issues", [], |r| r.get(0))?;
         let series_count: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM series WHERE issue_count > 0",
             [],
@@ -284,7 +291,10 @@ impl CatalogDb {
         self.apply_aliases_map(&parsed.aliases)
     }
 
-    pub fn apply_aliases_map(&mut self, aliases: &BTreeMap<String, String>) -> rusqlite::Result<usize> {
+    pub fn apply_aliases_map(
+        &mut self,
+        aliases: &BTreeMap<String, String>,
+    ) -> rusqlite::Result<usize> {
         if aliases.is_empty() {
             return Ok(0);
         }
@@ -446,6 +456,115 @@ impl CatalogDb {
         }
         tx.commit()?;
         Ok(touched)
+    }
+
+    /// Atomically upserts unpacked sub-issues, deletes the parent pack row, and marks the
+    /// parent checked in a single SQLite transaction.
+    pub fn apply_unpacked_pack(
+        &mut self,
+        parent_id: &str,
+        sub_count: i64,
+        parsed_sub_issues: &[ParsedIssue],
+    ) -> rusqlite::Result<usize> {
+        let now = now_ms();
+        let alias_map = self.load_alias_map()?;
+        let tx = self.conn.transaction()?;
+        {
+            let mut insert_series_fast = tx.prepare(
+                "INSERT OR IGNORE INTO series (id, name, sort_name, ia_collection, updated_at)
+                 VALUES (?, ?, ?, ?, ?)",
+            )?;
+            let mut upsert_issue = tx.prepare(
+                "INSERT INTO issues (
+                   identifier, series_id, title, raw_date, pub_year, pub_month, pub_month_end, pub_day,
+                   volume, issue_number, issue_number_end, is_special, special_label,
+                   downloads, access_restricted, collections_json, user_override, tags, description, created_at
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+                 ON CONFLICT(identifier) DO UPDATE SET
+                   series_id = excluded.series_id,
+                   title = excluded.title,
+                   raw_date = excluded.raw_date,
+                   pub_year = excluded.pub_year,
+                   pub_month = excluded.pub_month,
+                   pub_month_end = excluded.pub_month_end,
+                   pub_day = excluded.pub_day,
+                   volume = excluded.volume,
+                   issue_number = excluded.issue_number,
+                   issue_number_end = excluded.issue_number_end,
+                   is_special = excluded.is_special,
+                   special_label = excluded.special_label,
+                   downloads = excluded.downloads,
+                   access_restricted = excluded.access_restricted,
+                   collections_json = excluded.collections_json,
+                   tags = excluded.tags,
+                   description = excluded.description
+                 WHERE issues.user_override = 0",
+            )?;
+
+            for item in parsed_sub_issues {
+                let target_series_id = alias_map
+                    .get(&item.series_slug)
+                    .cloned()
+                    .unwrap_or_else(|| item.series_slug.clone());
+
+                insert_series_fast.execute(params![
+                    target_series_id,
+                    item.series_name,
+                    to_sort_name(&item.series_name),
+                    item.ia_collection,
+                    now
+                ])?;
+
+                let collections_json = if !item.collections.is_empty() {
+                    serde_json::to_string(&item.collections).unwrap_or_else(|_| "[]".to_string())
+                } else if let Some(ref col) = item.ia_collection {
+                    serde_json::to_string(&vec![col]).unwrap_or_else(|_| "[]".to_string())
+                } else {
+                    "[]".to_string()
+                };
+                let tags_str = if item.tags.is_empty() {
+                    None
+                } else {
+                    Some(item.tags.join(", "))
+                };
+                let restricted_int: i64 = if item.access_restricted { 1 } else { 0 };
+                let special_int: i64 = if item.is_special { 1 } else { 0 };
+
+                upsert_issue.execute(params![
+                    item.identifier,
+                    target_series_id,
+                    item.title,
+                    item.raw_date,
+                    item.pub_year,
+                    item.pub_month,
+                    item.pub_month_end,
+                    item.pub_day,
+                    item.volume,
+                    item.issue_number,
+                    item.issue_number_end,
+                    special_int,
+                    item.special_label,
+                    item.downloads,
+                    restricted_int,
+                    collections_json,
+                    tags_str,
+                    item.description,
+                    now
+                ])?;
+            }
+
+            tx.execute("DELETE FROM issues WHERE identifier = ?", [parent_id])?;
+            tx.execute(
+                "INSERT INTO unpacked_packs (identifier, subfile_count, checked_at)
+                 VALUES (?, ?, ?)
+                 ON CONFLICT(identifier) DO UPDATE SET
+                   subfile_count = excluded.subfile_count,
+                   checked_at = excluded.checked_at",
+                params![parent_id, sub_count, now],
+            )?;
+        }
+        tx.commit()?;
+        Ok(parsed_sub_issues.len())
     }
 
     pub fn upsert_issues(&mut self, parsed_items: &[ParsedIssue]) -> rusqlite::Result<usize> {
@@ -683,9 +802,10 @@ impl CatalogDb {
              ORDER BY is_special ASC, downloads DESC, identifier ASC"
         };
 
+        type IssueClassifyRow = (String, String, String, Option<String>, Option<String>);
         {
             let mut stmt = self.conn.prepare(issue_sql)?;
-            let map_row = |r: &rusqlite::Row<'_>| {
+            let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<IssueClassifyRow> {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
@@ -694,16 +814,10 @@ impl CatalogDb {
                     r.get::<_, Option<String>>(4)?,
                 ))
             };
-            let rows: Vec<_> = if let Some(sid) = only_series_id {
-                stmt.query_map([sid], map_row)?
-                    .collect::<Result<Vec<_>, _>>()?
-            } else {
-                stmt.query_map([], map_row)?
-                    .collect::<Result<Vec<_>, _>>()?
-            };
-            for (series_id, title, cols_json, tags_opt, desc_opt) in rows {
+            let mut process = |row: rusqlite::Result<IssueClassifyRow>| -> rusqlite::Result<()> {
+                let (series_id, title, cols_json, tags_opt, desc_opt) = row?;
                 let Some(entry) = inputs.get_mut(&series_id) else {
-                    continue;
+                    return Ok(());
                 };
                 entry.issue_count += 1;
                 if let Ok(cols) = serde_json::from_str::<Vec<String>>(&cols_json) {
@@ -732,13 +846,29 @@ impl CatalogDb {
                         }
                     }
                 }
+                Ok(())
+            };
+            if let Some(sid) = only_series_id {
+                let rows = stmt.query_map([sid], map_row)?;
+                for row in rows {
+                    process(row)?;
+                }
+            } else {
+                let rows = stmt.query_map([], map_row)?;
+                for row in rows {
+                    process(row)?;
+                }
             }
         }
 
         Ok(inputs.into_iter().collect())
     }
 
-    pub fn reclassify_all_series(&mut self, packs: &PacksConfig) -> rusqlite::Result<ReclassifySummary> {
+    pub fn reclassify_all_series(
+        &mut self,
+        packs: &PacksConfig,
+    ) -> rusqlite::Result<ReclassifySummary> {
+        let compiled = CompiledPacksConfig::compile(packs);
         let inputs = self.collect_classification_inputs(None)?;
 
         let mut summary = ReclassifySummary {
@@ -753,7 +883,7 @@ impl CatalogDb {
                 "UPDATE series SET content_type = ?, categories = ?, tags = ? WHERE id = ?",
             )?;
             for (series_id, input) in inputs {
-                let (content_type, categories) = classify_series(&input, packs);
+                let (content_type, categories) = classify_series_compiled(&input, &compiled);
 
                 let mut tag_counts: Vec<(&String, &usize)> = input.tags.iter().collect();
                 tag_counts.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
@@ -775,16 +905,17 @@ impl CatalogDb {
                 summary.total_series += 1;
                 summary.total_issues += input.issue_count;
 
-                let pstat = summary
-                    .packs
-                    .entry(content_type)
-                    .or_insert_with(|| PackCategoryStats {
-                        series_count: 0,
-                        issue_count: 0,
-                        general_only_series: 0,
-                        general_fallback_pct: 0.0,
-                        categories: BTreeMap::new(),
-                    });
+                let pstat =
+                    summary
+                        .packs
+                        .entry(content_type)
+                        .or_insert_with(|| PackCategoryStats {
+                            series_count: 0,
+                            issue_count: 0,
+                            general_only_series: 0,
+                            general_fallback_pct: 0.0,
+                            categories: BTreeMap::new(),
+                        });
                 pstat.series_count += 1;
                 pstat.issue_count += input.issue_count;
                 if categories.len() == 1 && categories[0].eq_ignore_ascii_case("General") {
@@ -817,13 +948,15 @@ impl CatalogDb {
         limit: usize,
     ) -> rusqlite::Result<ClassifyAuditReport> {
         let current_packs: HashMap<String, String> = {
-            let mut stmt = self
-                .conn
-                .prepare("SELECT id, COALESCE(content_type, 'magazines') FROM series WHERE issue_count > 0")?;
-            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            let mut stmt = self.conn.prepare(
+                "SELECT id, COALESCE(content_type, 'magazines') FROM series WHERE issue_count > 0",
+            )?;
+            let rows =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
             rows.collect::<Result<HashMap<_, _>, _>>()?
         };
 
+        let compiled = CompiledPacksConfig::compile(packs);
         let inputs = self.collect_classification_inputs(series_filter)?;
         let mut moved_counts: BTreeMap<String, usize> = BTreeMap::new();
         let mut pack_counts: BTreeMap<String, (usize, usize)> = BTreeMap::new();
@@ -831,7 +964,8 @@ impl CatalogDb {
         let mut total_moved = 0usize;
 
         for (series_id, input) in inputs {
-            let (new_pack, categories, breakdowns) = classify_series_detailed(&input, packs);
+            let (new_pack, categories, breakdowns) =
+                classify_series_detailed_compiled(&input, &compiled);
             let old_pack = current_packs
                 .get(&series_id)
                 .cloned()
@@ -896,7 +1030,11 @@ impl CatalogDb {
                     .then_with(|| b.issue_count.cmp(&a.issue_count))
             });
         } else {
-            items.sort_by(|a, b| b.issue_count.cmp(&a.issue_count).then_with(|| a.series_id.cmp(&b.series_id)));
+            items.sort_by(|a, b| {
+                b.issue_count
+                    .cmp(&a.issue_count)
+                    .then_with(|| a.series_id.cmp(&b.series_id))
+            });
         }
 
         let total_matching = items.len();
@@ -907,7 +1045,15 @@ impl CatalogDb {
             transitions: moved_counts,
             proposed_packs: pack_counts
                 .into_iter()
-                .map(|(k, (sc, ic))| (k, PackCountPair { series_count: sc, issue_count: ic }))
+                .map(|(k, (sc, ic))| {
+                    (
+                        k,
+                        PackCountPair {
+                            series_count: sc,
+                            issue_count: ic,
+                        },
+                    )
+                })
                 .collect(),
             total_matching,
             shown: items.len(),
@@ -958,7 +1104,7 @@ impl CatalogDb {
                     .entry(s.content_type.clone())
                     .or_default()
                     .insert(s.id.clone(), s);
-            } else if (1..=3).contains(&s.issue_count) {
+            } else if (1..=4).contains(&s.issue_count) {
                 small_rows.push(s);
             }
         }
@@ -967,9 +1113,11 @@ impl CatalogDb {
             return Ok(Vec::new());
         }
 
+        type IssueKeyTuple = (Option<i64>, Option<i64>, Option<i64>);
+        type IssueKeyMap = HashMap<String, HashSet<IssueKeyTuple>>;
+
         // Load `(year, month, issue_number)` tuples for collision detection.
-        let mut issue_keys: HashMap<String, HashSet<(Option<i64>, Option<i64>, Option<i64>)>> =
-            HashMap::new();
+        let mut issue_keys: IssueKeyMap = HashMap::new();
         {
             let mut stmt = self
                 .conn
@@ -1030,7 +1178,8 @@ impl CatalogDb {
             }
 
             if best.as_ref().is_none_or(|b| b.1 < min_score) && small.id.len() >= 10 {
-                let small_digits: String = small.id.chars().filter(|c| c.is_ascii_digit()).collect();
+                let small_digits: String =
+                    small.id.chars().filter(|c| c.is_ascii_digit()).collect();
                 if let Some(first) = small.id.chars().next() {
                     if let Some(bucket) =
                         majors_by_type_first.get(&(small.content_type.clone(), first))
@@ -1084,7 +1233,7 @@ impl CatalogDb {
             target: &SeriesBrief,
             base: i32,
             base_reason: String,
-            issue_keys: &HashMap<String, HashSet<(Option<i64>, Option<i64>, Option<i64>)>>,
+            issue_keys: &IssueKeyMap,
         ) -> (i32, Vec<String>) {
             let mut score = base;
             let mut reasons = vec![base_reason];
@@ -1120,7 +1269,11 @@ impl CatalogDb {
             (score, reasons)
         }
 
-        proposals.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.from_id.cmp(&b.from_id)));
+        proposals.sort_by(|a, b| {
+            b.score
+                .cmp(&a.score)
+                .then_with(|| a.from_id.cmp(&b.from_id))
+        });
         Ok(proposals)
     }
 
@@ -1137,12 +1290,20 @@ impl CatalogDb {
             return Ok(0);
         }
 
+        let now = now_ms();
         let move_count = proposals.len();
         let tx = self.conn.transaction()?;
         {
             let mut stmt = tx.prepare("UPDATE issues SET series_id = ? WHERE series_id = ?")?;
+            let mut alias_stmt = tx.prepare(
+                "INSERT INTO series_aliases (alias_slug, target_series_id, created_at)
+                 VALUES (?, ?, ?)
+                 ON CONFLICT(alias_slug) DO UPDATE SET
+                   target_series_id = excluded.target_series_id",
+            )?;
             for m in &proposals {
                 stmt.execute(params![m.to_id, m.from_id])?;
+                alias_stmt.execute(params![m.from_id, m.to_id, now])?;
             }
         }
         tx.commit()?;
@@ -1190,7 +1351,9 @@ impl CatalogDb {
                 let cols: serde_json::Value =
                     serde_json::from_str(&r.collections_json).unwrap_or(serde_json::json!([]));
                 let subject_val = r.tags.as_deref().map(|t| {
-                    serde_json::Value::String(t.split(',').map(str::trim).collect::<Vec<_>>().join("; "))
+                    serde_json::Value::String(
+                        t.split(',').map(str::trim).collect::<Vec<_>>().join("; "),
+                    )
                 });
                 let mut item = parse_ia_item(&RawIAItem {
                     identifier: r.identifier.clone(),
@@ -1217,7 +1380,93 @@ impl CatalogDb {
             .collect();
 
         if !parsed.is_empty() {
-            self.upsert_issues(&parsed)?;
+            let alias_map = self.load_alias_map()?;
+            let now = now_ms();
+            for chunk in parsed.chunks(5000) {
+                let tx = self.conn.transaction()?;
+                {
+                    let mut insert_series_fast = tx.prepare(
+                        "INSERT OR IGNORE INTO series (id, name, sort_name, ia_collection, updated_at)
+                         VALUES (?, ?, ?, ?, ?)",
+                    )?;
+                    let mut upsert_issue = tx.prepare(
+                        "INSERT INTO issues (
+                           identifier, series_id, title, raw_date, pub_year, pub_month, pub_month_end, pub_day,
+                           volume, issue_number, issue_number_end, is_special, special_label,
+                           downloads, access_restricted, collections_json, user_override, tags, description, created_at
+                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+                         ON CONFLICT(identifier) DO UPDATE SET
+                           series_id = excluded.series_id,
+                           title = excluded.title,
+                           raw_date = excluded.raw_date,
+                           pub_year = excluded.pub_year,
+                           pub_month = excluded.pub_month,
+                           pub_month_end = excluded.pub_month_end,
+                           pub_day = excluded.pub_day,
+                           volume = excluded.volume,
+                           issue_number = excluded.issue_number,
+                           issue_number_end = excluded.issue_number_end,
+                           is_special = excluded.is_special,
+                           special_label = excluded.special_label,
+                           downloads = excluded.downloads,
+                           access_restricted = excluded.access_restricted,
+                           collections_json = excluded.collections_json,
+                           tags = excluded.tags,
+                           description = excluded.description
+                         WHERE issues.user_override = 0",
+                    )?;
+                    for item in chunk {
+                        let target_series_id = alias_map
+                            .get(&item.series_slug)
+                            .cloned()
+                            .unwrap_or_else(|| item.series_slug.clone());
+                        insert_series_fast.execute(params![
+                            target_series_id,
+                            item.series_name,
+                            to_sort_name(&item.series_name),
+                            item.ia_collection,
+                            now
+                        ])?;
+                        let collections_json = if !item.collections.is_empty() {
+                            serde_json::to_string(&item.collections)
+                                .unwrap_or_else(|_| "[]".to_string())
+                        } else if let Some(ref col) = item.ia_collection {
+                            serde_json::to_string(&vec![col]).unwrap_or_else(|_| "[]".to_string())
+                        } else {
+                            "[]".to_string()
+                        };
+                        let tags_str = if item.tags.is_empty() {
+                            None
+                        } else {
+                            Some(item.tags.join(", "))
+                        };
+                        let restricted_int: i64 = if item.access_restricted { 1 } else { 0 };
+                        let special_int: i64 = if item.is_special { 1 } else { 0 };
+                        upsert_issue.execute(params![
+                            item.identifier,
+                            target_series_id,
+                            item.title,
+                            item.raw_date,
+                            item.pub_year,
+                            item.pub_month,
+                            item.pub_month_end,
+                            item.pub_day,
+                            item.volume,
+                            item.issue_number,
+                            item.issue_number_end,
+                            special_int,
+                            item.special_label,
+                            item.downloads,
+                            restricted_int,
+                            collections_json,
+                            tags_str,
+                            item.description,
+                            now
+                        ])?;
+                    }
+                }
+                tx.commit()?;
+            }
         }
         self.refresh_all_series_stats()?;
         self.reclassify_all_series(packs)?;
@@ -1228,9 +1477,9 @@ impl CatalogDb {
             self.reclassify_all_series(packs)?;
         }
 
-        let series_count: i64 =
-            self.conn
-                .query_row("SELECT COUNT(*) FROM series", [], |r| r.get(0))?;
+        let series_count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM series", [], |r| r.get(0))?;
         Ok((parsed.len(), series_count))
     }
 
@@ -1247,6 +1496,7 @@ impl CatalogDb {
         Ok(self.get_db_size_bytes())
     }
 
+    #[cfg(test)]
     pub fn mark_pack_checked(&self, identifier: &str, subfile_count: i64) -> rusqlite::Result<()> {
         self.conn.execute(
             "INSERT INTO unpacked_packs (identifier, subfile_count, checked_at)
@@ -1278,12 +1528,6 @@ impl CatalogDb {
             }
         }
         tx.commit()?;
-        Ok(())
-    }
-
-    pub fn delete_issue_by_id(&self, identifier: &str) -> rusqlite::Result<()> {
-        self.conn
-            .execute("DELETE FROM issues WHERE identifier = ?", [identifier])?;
         Ok(())
     }
 
@@ -1371,18 +1615,19 @@ impl CatalogDb {
     ) -> rusqlite::Result<Vec<PackCandidateRow>> {
         if let Some(id) = id {
             let mut stmt = self.conn.prepare(
-                "SELECT identifier, series_id, title, downloads, access_restricted, collections_json
+                "SELECT identifier, downloads, access_restricted, collections_json, raw_date, tags, description
                  FROM issues WHERE identifier = ?",
             )?;
             let row = stmt
                 .query_row([id], |r| {
                     Ok(PackCandidateRow {
                         identifier: r.get(0)?,
-                        series_id: r.get(1)?,
-                        title: r.get(2)?,
-                        downloads: r.get(3)?,
-                        access_restricted: r.get(4)?,
-                        collections_json: r.get(5)?,
+                        downloads: r.get(1)?,
+                        access_restricted: r.get(2)?,
+                        collections_json: r.get(3)?,
+                        raw_date: r.get(4)?,
+                        tags: r.get(5)?,
+                        description: r.get(6)?,
                     })
                 })
                 .optional()?;
@@ -1400,7 +1645,7 @@ impl CatalogDb {
         };
 
         let sql = format!(
-            "SELECT i.identifier, i.series_id, i.title, i.downloads, i.access_restricted, i.collections_json
+            "SELECT i.identifier, i.downloads, i.access_restricted, i.collections_json, i.raw_date, i.tags, i.description
              FROM issues i
              LEFT JOIN series s ON s.id = i.series_id
              WHERE i.identifier NOT LIKE '%/%'
@@ -1413,11 +1658,12 @@ impl CatalogDb {
         let rows = stmt.query_map([], |r| {
             Ok(PackCandidateRow {
                 identifier: r.get(0)?,
-                series_id: r.get(1)?,
-                title: r.get(2)?,
-                downloads: r.get(3)?,
-                access_restricted: r.get(4)?,
-                collections_json: r.get(5)?,
+                downloads: r.get(1)?,
+                access_restricted: r.get(2)?,
+                collections_json: r.get(3)?,
+                raw_date: r.get(4)?,
+                tags: r.get(5)?,
+                description: r.get(6)?,
             })
         })?;
         rows.collect()
@@ -1488,7 +1734,8 @@ mod tests {
             )
             .unwrap();
 
-        let seen: HashSet<String> = HashSet::from(["keep-top".to_string(), "keep-pack".to_string()]);
+        let seen: HashSet<String> =
+            HashSet::from(["keep-top".to_string(), "keep-pack".to_string()]);
         let (del_issues, del_packs) = db.prune_missing_root_identifiers(&seen).unwrap();
         assert_eq!(del_issues, 2);
         assert_eq!(del_packs, 1);
@@ -1554,26 +1801,65 @@ mod tests {
     fn get_pack_candidates_returns_untagged_top_level_non_newspapers_by_downloads() {
         let (base_dir, db) = temp_catalog_db("ar_pack_candidates");
 
-        seed_issue(&db, "the-captain_202505", "the-captain", "The Captain", "The Captain May 2025");
+        seed_issue(
+            &db,
+            "the-captain_202505",
+            "the-captain",
+            "The Captain",
+            "The Captain May 2025",
+        );
         seed_issue(&db, "low-dl", "other-mag", "Other Mag", "Other Mag 1");
-        seed_issue(&db, "already-checked", "checked-mag", "Checked Mag", "Checked Mag 1");
-        seed_issue(&db, "composite-pack/sub_1", "comp-mag", "Comp Mag", "Comp Mag 1");
-        seed_issue(&db, "paper-1", "daily-paper", "Daily Paper", "Daily Paper 1990");
+        seed_issue(
+            &db,
+            "already-checked",
+            "checked-mag",
+            "Checked Mag",
+            "Checked Mag 1",
+        );
+        seed_issue(
+            &db,
+            "composite-pack/sub_1",
+            "comp-mag",
+            "Comp Mag",
+            "Comp Mag 1",
+        );
+        seed_issue(
+            &db,
+            "paper-1",
+            "daily-paper",
+            "Daily Paper",
+            "Daily Paper 1990",
+        );
 
         db.conn
-            .execute("UPDATE issues SET downloads = 500 WHERE identifier = 'the-captain_202505'", [])
+            .execute(
+                "UPDATE issues SET downloads = 500 WHERE identifier = 'the-captain_202505'",
+                [],
+            )
             .unwrap();
         db.conn
-            .execute("UPDATE issues SET downloads = 50 WHERE identifier = 'low-dl'", [])
+            .execute(
+                "UPDATE issues SET downloads = 50 WHERE identifier = 'low-dl'",
+                [],
+            )
             .unwrap();
         db.conn
-            .execute("UPDATE issues SET downloads = 999 WHERE identifier = 'already-checked'", [])
+            .execute(
+                "UPDATE issues SET downloads = 999 WHERE identifier = 'already-checked'",
+                [],
+            )
             .unwrap();
         db.conn
-            .execute("UPDATE issues SET downloads = 1000 WHERE identifier = 'paper-1'", [])
+            .execute(
+                "UPDATE issues SET downloads = 1000 WHERE identifier = 'paper-1'",
+                [],
+            )
             .unwrap();
         db.conn
-            .execute("UPDATE series SET content_type = 'newspapers' WHERE id = 'daily-paper'", [])
+            .execute(
+                "UPDATE series SET content_type = 'newspapers' WHERE id = 'daily-paper'",
+                [],
+            )
             .unwrap();
         db.mark_pack_checked("already-checked", 1).unwrap();
 
@@ -1591,14 +1877,32 @@ mod tests {
 
         // Canonical target with >= 5 issues.
         for i in 1..=5 {
-            seed_issue(&db, &format!("pc-mag-{i}"), "pc-magazine", "PC Magazine", &format!("PC Magazine #{i}"));
+            seed_issue(
+                &db,
+                &format!("pc-mag-{i}"),
+                "pc-magazine",
+                "PC Magazine",
+                &format!("PC Magazine #{i}"),
+            );
         }
         // Known alias slug from aliases.toml.
         seed_issue(&db, "alias-1", "pc-mag", "PC Mag", "PC Mag #99");
         // Straggler matching prefix + suffix and same language/content_type.
-        seed_issue(&db, "straggler-1", "pc-magazine-uk", "PC Magazine UK", "PC Magazine UK #1");
+        seed_issue(
+            &db,
+            "straggler-1",
+            "pc-magazine-uk",
+            "PC Magazine UK",
+            "PC Magazine UK #1",
+        );
         // Conflicting language should NOT be auto-merged.
-        seed_issue(&db, "conflict-1", "pc-magazine-fr", "PC Magazine FR", "PC Magazine FR #1");
+        seed_issue(
+            &db,
+            "conflict-1",
+            "pc-magazine-fr",
+            "PC Magazine FR",
+            "PC Magazine FR #1",
+        );
 
         db.conn
             .execute("UPDATE series SET content_type = 'magazines', language = 'English' WHERE id IN ('pc-magazine', 'pc-mag', 'pc-magazine-uk')", [])
@@ -1613,19 +1917,31 @@ mod tests {
 
         let moved_alias: String = db
             .conn
-            .query_row("SELECT series_id FROM issues WHERE identifier = 'alias-1'", [], |r| r.get(0))
+            .query_row(
+                "SELECT series_id FROM issues WHERE identifier = 'alias-1'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(moved_alias, "pc-magazine");
 
         let moved_straggler: String = db
             .conn
-            .query_row("SELECT series_id FROM issues WHERE identifier = 'straggler-1'", [], |r| r.get(0))
+            .query_row(
+                "SELECT series_id FROM issues WHERE identifier = 'straggler-1'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(moved_straggler, "pc-magazine");
 
         let conflict_series: String = db
             .conn
-            .query_row("SELECT series_id FROM issues WHERE identifier = 'conflict-1'", [], |r| r.get(0))
+            .query_row(
+                "SELECT series_id FROM issues WHERE identifier = 'conflict-1'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(conflict_series, "pc-magazine-fr");
 

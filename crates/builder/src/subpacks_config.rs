@@ -210,4 +210,52 @@ mod tests {
         );
         assert!(parse_series_categories(None).is_empty());
     }
+
+    #[test]
+    fn validates_subpacks_against_packs_config_and_checks_duplicate_keywords() {
+        let packs_cfg = crate::packs_config::PacksConfig::load_default().unwrap();
+        let subpacks_cfg = SubpacksConfig::load_default().unwrap();
+
+        let all_pack_categories: HashSet<String> = packs_cfg
+            .packs
+            .iter()
+            .flat_map(|p| p.categories.iter().map(|c| c.to_lowercase()))
+            .collect();
+
+        for sp in &subpacks_cfg.subpacks {
+            let advertised: HashSet<String> =
+                sp.categories.iter().map(|c| c.to_lowercase()).collect();
+            for mc in &sp.match_categories {
+                let mc_low = mc.to_lowercase();
+                assert!(
+                    all_pack_categories.contains(&mc_low),
+                    "subpack '{}' references unknown match_category '{}' not present in packs.toml",
+                    sp.id,
+                    mc
+                );
+                assert!(
+                    advertised.contains(&mc_low),
+                    "subpack '{}' match_category '{}' is missing from advertised categories",
+                    sp.id,
+                    mc
+                );
+            }
+        }
+
+        for pack in &packs_cfg.packs {
+            for (cat, kws) in &pack.category_rules {
+                let mut seen = HashSet::new();
+                for kw in kws {
+                    let norm = kw.trim().to_lowercase();
+                    assert!(
+                        seen.insert(norm.clone()),
+                        "duplicate keyword '{}' in pack '{}' category '{}'",
+                        kw,
+                        pack.id,
+                        cat
+                    );
+                }
+            }
+        }
+    }
 }

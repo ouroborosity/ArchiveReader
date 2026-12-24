@@ -44,37 +44,56 @@ pub struct CatalogManifest {
     pub packs: Vec<CatalogPackManifestEntry>,
 }
 
-fn gzip_file_and_hash(src_path: &Path, gz_path: &Path) -> Result<(u64, u64, String), String> {
-    let uncompressed_bytes = fs::metadata(src_path).map_err(|e| e.to_string())?.len();
-    {
-        let mut src = File::open(src_path).map_err(|e| e.to_string())?;
-        let dst = File::create(gz_path).map_err(|e| e.to_string())?;
-        let mut encoder = GzEncoder::new(dst, Compression::best());
-        let mut buf = [0u8; 64 * 1024];
-        loop {
-            let n = src.read(&mut buf).map_err(|e| e.to_string())?;
-            if n == 0 {
-                break;
-            }
-            encoder.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+struct HashingWriter<W> {
+    inner: W,
+    hasher: Sha256,
+    bytes_written: u64,
+}
+
+impl<W: Write> HashingWriter<W> {
+    fn new(inner: W) -> Self {
+        Self {
+            inner,
+            hasher: Sha256::new(),
+            bytes_written: 0,
         }
-        encoder.finish().map_err(|e| e.to_string())?;
     }
 
-    let mut hasher = Sha256::new();
-    {
-        let mut gz_file = File::open(gz_path).map_err(|e| e.to_string())?;
-        let mut buf = [0u8; 64 * 1024];
-        loop {
-            let n = gz_file.read(&mut buf).map_err(|e| e.to_string())?;
-            if n == 0 {
-                break;
-            }
-            hasher.update(&buf[..n]);
-        }
+    fn finish(self) -> (W, u64, String) {
+        let sha256 = hex::encode(self.hasher.finalize());
+        (self.inner, self.bytes_written, sha256)
     }
-    let sha256 = hex::encode(hasher.finalize());
-    let compressed_bytes = fs::metadata(gz_path).map_err(|e| e.to_string())?.len();
+}
+
+impl<W: Write> Write for HashingWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.hasher.update(&buf[..n]);
+        self.bytes_written += n as u64;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+fn gzip_file_and_hash(src_path: &Path, gz_path: &Path) -> Result<(u64, u64, String), String> {
+    let uncompressed_bytes = fs::metadata(src_path).map_err(|e| e.to_string())?.len();
+    let mut src = File::open(src_path).map_err(|e| e.to_string())?;
+    let dst = File::create(gz_path).map_err(|e| e.to_string())?;
+    let hashing_dst = HashingWriter::new(dst);
+    let mut encoder = GzEncoder::new(hashing_dst, Compression::new(6));
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = src.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        encoder.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+    }
+    let hashing_dst = encoder.finish().map_err(|e| e.to_string())?;
+    let (_, compressed_bytes, sha256) = hashing_dst.finish();
     Ok((uncompressed_bytes, compressed_bytes, sha256))
 }
 
@@ -169,7 +188,9 @@ fn build_single_pack_db(
 
     let mut pack_conn = Connection::open(tmp_db_path).map_err(|e| e.to_string())?;
     pack_conn
-        .execute_batch("PRAGMA journal_mode = DELETE; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;")
+        .execute_batch(
+            "PRAGMA journal_mode = DELETE; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;",
+        )
         .map_err(|e| e.to_string())?;
     pack_conn
         .execute_batch(archive_core::schema::CATALOG_PACK_TABLES_SQL)
@@ -202,6 +223,13 @@ fn build_single_pack_db(
                    ?, ?, ?, ?, ?, ?, ?
                  )",
             )
+            .map_err(|e| e.to_string())?;
+
+        let mut dst_cat = tx
+            .prepare("INSERT OR IGNORE INTO series_categories (series_id, category) VALUES (?, ?)")
+            .map_err(|e| e.to_string())?;
+        let mut dst_tag = tx
+            .prepare("INSERT OR IGNORE INTO series_tags (series_id, tag) VALUES (?, ?)")
             .map_err(|e| e.to_string())?;
 
         for chunk in series_ids.chunks(500) {
@@ -261,6 +289,20 @@ fn build_single_pack_db(
                         v.26, v.27
                     ])
                     .map_err(|e| e.to_string())?;
+                if let Some(ref cats) = v.20 {
+                    for cat in archive_core::schema::split_csv_terms(Some(cats.as_str()), false) {
+                        dst_cat
+                            .execute(params![&v.0, cat])
+                            .map_err(|e| e.to_string())?;
+                    }
+                }
+                if let Some(ref tags) = v.21 {
+                    for tag in archive_core::schema::split_csv_terms(Some(tags.as_str()), true) {
+                        dst_tag
+                            .execute(params![&v.0, tag])
+                            .map_err(|e| e.to_string())?;
+                    }
+                }
                 series_count += 1;
             }
         }
@@ -409,6 +451,9 @@ pub fn export_catalog_release(
     let base = base_url.map(|s| s.trim_end_matches('/'));
     let mut entries = Vec::with_capacity(selected_packs.len());
 
+    let mut built_packs: Vec<(&SubpackConfig, i64, i64, PathBuf, PathBuf, String)> =
+        Vec::with_capacity(selected_packs.len());
+
     for pack in selected_packs {
         let db_filename = catalog_db_filename(&pack.id)?;
         let tmp_db_path = out_dir.join(format!("{db_filename}.tmp"));
@@ -426,10 +471,43 @@ pub fn export_catalog_release(
         );
         let (issue_count, series_count) =
             build_single_pack_db(db, pack, series_ids, &tmp_db_path, &version, now)?;
-        let (uncompressed_bytes, compressed_bytes, sha256) =
-            gzip_file_and_hash(&tmp_db_path, &gz_path)?;
-        let _ = fs::remove_file(&tmp_db_path);
+        built_packs.push((
+            pack,
+            issue_count,
+            series_count,
+            tmp_db_path,
+            gz_path,
+            gz_filename,
+        ));
+    }
 
+    // Parallelize gzip + streaming SHA-256 across built sub-pack DBs.
+    let compress_results: Vec<Result<(u64, u64, String), String>> = std::thread::scope(|s| {
+        let handles: Vec<_> = built_packs
+            .iter()
+            .map(|(_, _, _, tmp_db_path, gz_path, _)| {
+                let tmp = tmp_db_path.as_path();
+                let gz = gz_path.as_path();
+                s.spawn(move || {
+                    let res = gzip_file_and_hash(tmp, gz);
+                    let _ = fs::remove_file(tmp);
+                    res
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| {
+                h.join()
+                    .unwrap_or_else(|_| Err("compression thread panicked".to_string()))
+            })
+            .collect()
+    });
+
+    for ((pack, issue_count, series_count, _, _, gz_filename), res) in
+        built_packs.into_iter().zip(compress_results)
+    {
+        let (uncompressed_bytes, compressed_bytes, sha256) = res?;
         let url = match base {
             Some(b) if !b.is_empty() => format!("{b}/{gz_filename}"),
             _ => gz_filename.clone(),
@@ -463,11 +541,8 @@ pub fn export_catalog_release(
     // Compact staging DB (with FTS tables dropped) and emit catalog-staging.db.gz for CI seeding.
     println!("[builder] Compacting and compressing staging DB...");
     db.compact_database().map_err(|e| e.to_string())?;
-    let staging_gz_name = match pack_filter {
-        Some(pid) => format!("catalog-staging-{pid}.db.gz"),
-        None => "catalog-staging.db.gz".to_string(),
-    };
-    let staging_gz_path = out_dir.join(&staging_gz_name);
+    let staging_gz_name = "catalog-staging.db.gz";
+    let staging_gz_path = out_dir.join(staging_gz_name);
     let (_, staging_gz_bytes, _) = gzip_file_and_hash(&db.db_path, &staging_gz_path)?;
     println!(
         "[builder]   {} ({:.2} MB gz)",
@@ -475,17 +550,39 @@ pub fn export_catalog_release(
         staging_gz_bytes as f64 / (1024.0 * 1024.0)
     );
 
+    let manifest_path = out_dir.join("catalog-manifest.json");
+    let final_entries = if let Some(pid) = pack_filter {
+        if manifest_path.exists() {
+            let existing_raw = fs::read_to_string(&manifest_path).map_err(|e| e.to_string())?;
+            if let Ok(mut existing) = serde_json::from_str::<CatalogManifest>(&existing_raw) {
+                if let Some(new_entry) = entries.into_iter().next() {
+                    existing.packs.retain(|p| p.id != pid);
+                    existing.packs.push(new_entry);
+                }
+                existing.packs
+            } else {
+                entries
+            }
+        } else {
+            entries
+        }
+    } else {
+        entries
+    };
+
     let manifest = CatalogManifest {
         version,
         schema_version: archive_core::CATALOG_SCHEMA_VERSION,
         built_at: now,
-        packs: entries,
+        packs: final_entries,
     };
 
-    let manifest_path = out_dir.join("catalog-manifest.json");
     let json = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
     fs::write(&manifest_path, json).map_err(|e| e.to_string())?;
-    println!("[builder] Exported catalog-manifest.json (schema v{})", manifest.schema_version);
+    println!(
+        "[builder] Exported catalog-manifest.json (schema v{})",
+        manifest.schema_version
+    );
 
     Ok(manifest)
 }
@@ -549,7 +646,10 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(manifest.schema_version, archive_core::CATALOG_SCHEMA_VERSION);
+        assert_eq!(
+            manifest.schema_version,
+            archive_core::CATALOG_SCHEMA_VERSION
+        );
         assert_eq!(manifest.packs.len(), subpacks_cfg.subpacks.len());
         assert!(manifest.packs.iter().all(|p| p.id != "newspapers"));
 
@@ -557,10 +657,18 @@ mod tests {
         assert_eq!(computers_entry.series_count, 2); // byte + apple-ug (tiny-mag excluded)
         assert_eq!(computers_entry.issue_count, 2);
 
-        let newsletters_entry = manifest.packs.iter().find(|p| p.id == "newsletters").unwrap();
+        let newsletters_entry = manifest
+            .packs
+            .iter()
+            .find(|p| p.id == "newsletters")
+            .unwrap();
         assert_eq!(newsletters_entry.series_count, 1); // apple-ug overlaps!
 
-        let uncat_entry = manifest.packs.iter().find(|p| p.id == "uncategorized").unwrap();
+        let uncat_entry = manifest
+            .packs
+            .iter()
+            .find(|p| p.id == "uncategorized")
+            .unwrap();
         assert_eq!(uncat_entry.series_count, 1); // mystery-mag only (tiny-uncat & diario excluded)
 
         let pulps_entry = manifest.packs.iter().find(|p| p.id == "pulps").unwrap();
@@ -610,6 +718,25 @@ mod tests {
             )
             .unwrap();
         assert_eq!(issue_match, "astounding-1950");
+
+        // Verify v3 normalized join tables are populated.
+        let cat_count: i64 = pconn
+            .query_row(
+                "SELECT COUNT(*) FROM series_categories WHERE series_id = 'astounding' AND category = 'Science Fiction'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(cat_count, 1);
+
+        let tag_count: i64 = pconn
+            .query_row(
+                "SELECT COUNT(*) FROM series_tags WHERE series_id = 'astounding' AND tag = 'pulp fiction'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tag_count, 1);
 
         // Verify staging DB has NO FTS5 tables.
         let staging_fts_cnt: i64 = db
