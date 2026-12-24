@@ -9,7 +9,6 @@ interface TopBarProps {
   onOpenSettings: () => void;
   onOpenAbout: () => void;
   appVersion?: string | null;
-  onInstallApp?: () => void;
   appUpdate?: AppUpdateInfo | null;
   onOpenAppUpdate?: () => void;
 }
@@ -21,14 +20,13 @@ export function TopBar({
   onOpenSettings,
   onOpenAbout,
   appVersion,
-  onInstallApp,
   appUpdate,
   onOpenAppUpdate,
 }: TopBarProps) {
   const headerRef = useRef<HTMLElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
-  // Dismiss mobile keyboard when scrolling results outside the header
+  // Dismiss mobile keyboard when scrolling results outside the header.
   useEffect(() => {
     let startY = 0;
     let tracking = false;
@@ -60,13 +58,46 @@ export function TopBar({
     };
   }, []);
 
+  // Global `/` and `Ctrl+K` / `Cmd+K` shortcuts to focus search.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        inputRef.current?.focus();
+        inputRef.current?.select();
+        return;
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey || e.key !== '/') return;
+      const target = e.target;
+      if (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
+        (target instanceof HTMLElement && target.isContentEditable)
+      ) {
+        return;
+      }
+      e.preventDefault();
+      inputRef.current?.focus();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
   return (
     <header
       ref={headerRef}
-      className="safe-top safe-x sticky top-0 z-30 border-b border-zinc-800/80 bg-[#0f1115]/90 backdrop-blur-md"
+      className="safe-pt-0 safe-px-0 sticky top-0 z-30 border-b border-zinc-800/80 bg-[#0f1115]/90 backdrop-blur-md"
     >
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:absolute focus:left-3 focus:top-3 focus:z-50 focus:rounded-lg focus:bg-amber-500 focus:px-3 focus:py-1.5 focus:text-xs focus:font-semibold focus:text-zinc-950"
+      >
+        Skip to content
+      </a>
       <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-3 px-4 py-3 sm:flex-nowrap sm:gap-4 sm:px-6">
         <button
+          type="button"
           onClick={onNavigateHome}
           className="flex min-h-10 items-center gap-2.5 text-left transition-opacity hover:opacity-90"
         >
@@ -89,17 +120,13 @@ export function TopBar({
           <input
             ref={inputRef}
             type="search"
+            aria-label="Search magazines and issues"
             enterKeyHint="search"
             autoComplete="off"
             autoCorrect="off"
             spellCheck={false}
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
-            onFocus={() => {
-              if (window.scrollY > 0) {
-                window.scrollTo({ top: 0 });
-              }
-            }}
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
                 inputRef.current?.blur();
@@ -121,22 +148,12 @@ export function TopBar({
         </form>
 
         <div className="ml-auto flex items-center gap-2">
-          {onInstallApp && (
-            <button
-              onClick={onInstallApp}
-              title="Install ArchiveReader App"
-              className="flex min-h-10 items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-2 text-xs font-medium text-amber-300 transition hover:bg-amber-500/25"
-            >
-              <Download className="h-3.5 w-3.5" />
-              <span>Install</span>
-            </button>
-          )}
-
           {appUpdate?.updateAvailable && onOpenAppUpdate && (
             <button
               type="button"
               onClick={onOpenAppUpdate}
               title={`ArchiveReader v${appUpdate.latestVersion} is available`}
+              aria-label={`Update available: v${appUpdate.latestVersion}`}
               className="flex min-h-10 items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-2 font-mono-code text-xs font-medium text-amber-300 transition hover:bg-amber-500/25"
             >
               <Download className="h-3 w-3" />
@@ -148,6 +165,7 @@ export function TopBar({
             type="button"
             onClick={onOpenAbout}
             title="About & Legal"
+            aria-label="About and Legal"
             className="flex min-h-10 items-center rounded-lg border border-zinc-800 bg-zinc-900/80 px-2.5 py-2 font-mono-code text-xs font-medium text-zinc-400 transition hover:border-zinc-700 hover:bg-zinc-800 hover:text-amber-300"
           >
             {appVersion || appUpdate?.currentVersion
@@ -156,8 +174,10 @@ export function TopBar({
           </button>
 
           <button
+            type="button"
             onClick={onOpenSettings}
             title="Settings"
+            aria-label="Settings"
             className="flex min-h-10 items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-900/80 px-3 py-2 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:bg-zinc-800 hover:text-amber-300"
           >
             <Settings className="h-3.5 w-3.5 text-zinc-400" />

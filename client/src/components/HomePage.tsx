@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ArrowRight,
   BookMarked,
   BookmarkPlus,
@@ -28,6 +29,8 @@ import {
 import { CoverImage } from './CoverImage';
 import { ReadingHistoryModal } from './ReadingHistoryModal';
 
+const PAGE_SIZE = 60;
+
 interface HomePageProps {
   searchQuery: string;
   onSearchQueryChange?: (q: string) => void;
@@ -36,12 +39,13 @@ interface HomePageProps {
   prefsLoaded: boolean;
   sort: HomeSort;
   onSortChange: (sort: HomeSort) => void;
-  activePack: string | undefined;
-  onActivePackChange: (pack: string) => void;
+  activePack: string | null | undefined;
+  onActivePackChange: (pack: string | null) => void;
   filters: SearchFilters;
   onFiltersChange: (filters: SearchFilters) => void;
   onOpenSeries: (seriesId: string, nameHint?: string) => void;
   onOpenReader: (identifier: string, magazineName?: string) => void;
+  onOpenCatalogSettings?: () => void;
 }
 
 const DECADE_OPTIONS = [
@@ -57,6 +61,10 @@ const DECADE_OPTIONS = [
   { value: '2020', label: '2020s' },
 ];
 
+function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === 'AbortError';
+}
+
 export function HomePage({
   searchQuery,
   onSearchQueryChange,
@@ -71,8 +79,12 @@ export function HomePage({
   onFiltersChange,
   onOpenSeries,
   onOpenReader,
+  onOpenCatalogSettings,
 }: HomePageProps) {
   const [seriesList, setSeriesList] = useState<Series[]>([]);
+  const [totalCount, setTotalCount] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [matchingIssues, setMatchingIssues] = useState<IssueSearchHit[]>([]);
   const [featured, setFeatured] = useState<FeaturedMagazine[]>([]);
   const [recent, setRecent] = useState<RecentReadingItem[]>([]);
@@ -81,9 +93,13 @@ export function HomePage({
   const [loading, setLoading] = useState(true);
   const [hasLoaded, setHasLoaded] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [mutationError, setMutationError] = useState<string | null>(null);
   const [retryCount, setRetryCount] = useState(0);
 
-  const installedPacks = catalogStatus?.installedPacks ?? [];
+  const installedPacks = useMemo(
+    () => catalogStatus?.installedPacks ?? [],
+    [catalogStatus?.installedPacks]
+  );
   const effectivePack = activePack ?? '';
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const [availableFilters, setAvailableFilters] = useState<AvailableFilters>({
@@ -96,29 +112,76 @@ export function HomePage({
   const [smartShelves, setSmartShelves] = useState<SmartShelf[]>([]);
   const [savingShelf, setSavingShelf] = useState(false);
   const [newShelfName, setNewShelfName] = useState('');
+  const [tagDraft, setTagDraft] = useState(filters.tag ?? '');
 
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const shelfNameInputRef = useRef<HTMLInputElement | null>(null);
+  const loadMoreAbortRef = useRef<AbortController | null>(null);
+  const queryKeyRef = useRef('');
+
+  useEffect(() => {
+    if (savingShelf) {
+      shelfNameInputRef.current?.focus();
+    }
+  }, [savingShelf]);
+
+  // Keep tagDraft synced when filters.tag changes externally (e.g. applying a smart shelf or clearing filters)
+  useEffect(() => {
+    setTagDraft(filters.tag ?? '');
+  }, [filters.tag]);
+
+  // Debounce tag input before updating filters / querying backend
+  useEffect(() => {
+    const normalizedDraft = tagDraft.trim() || undefined;
+    if (normalizedDraft === (filters.tag || undefined)) return;
+    const timer = setTimeout(() => {
+      onFiltersChange({ ...filters, tag: normalizedDraft });
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [tagDraft, filters, onFiltersChange]);
+
+  // Ensure activePack points to an installed pack when one is missing/removed
   useEffect(() => {
     if (!prefsLoaded || installedPacks.length === 0) return;
     if (activePack && installedPacks.some((p) => p.id === activePack)) return;
-    if (activePack === '' && installedPacks.length > 1) return;
+    if (activePack === null && installedPacks.length > 1) return;
+    if (activePack === '' && installedPacks.length > 1) {
+      onActivePackChange(null);
+      return;
+    }
     const def = installedPacks.find((p) => p.defaultInstalled) ?? installedPacks[0];
-    const nextPack = def ? def.id : '';
+    const nextPack = def ? def.id : null;
     if (nextPack !== activePack) {
       onActivePackChange(nextPack);
     }
-  }, [prefsLoaded, installedPacks, activePack]);
+  }, [prefsLoaded, installedPacks, activePack, onActivePackChange]);
 
-  const updateFilters = (patch: Partial<SearchFilters>) => {
-    onFiltersChange({ ...filters, ...patch });
+  const updateFilters = useCallback(
+    (patch: Partial<SearchFilters>) => {
+      onFiltersChange({ ...filters, ...patch });
+    },
+    [filters, onFiltersChange]
+  );
+
+  const handleSelectPack = (nextPack: string | null) => {
+    onActivePackChange(nextPack);
+    if (filters.category || filters.pack) {
+      const rest = { ...filters };
+      delete rest.pack;
+      delete rest.category;
+      onFiltersChange(rest);
+    }
   };
 
-  const handleSelectPack = (nextPack: string) => {
-    onActivePackChange(nextPack);
-    onFiltersChange({
-      ...filters,
-      pack: nextPack || undefined,
-      category: undefined,
-    });
+  const handleClearFilters = () => {
+    setTagDraft('');
+    onFiltersChange({});
+  };
+
+  const handleResetAll = () => {
+    setTagDraft('');
+    onFiltersChange({});
+    onSearchQueryChange?.('');
   };
 
   const activePackInfo = installedPacks.find((p) => p.id === effectivePack) ?? null;
@@ -128,6 +191,7 @@ export function HomePage({
     (filters.minIssues && filters.minIssues > 1 ? 1 : 0) +
     (filters.category ? 1 : 0) +
     (filters.tag ? 1 : 0) +
+    (filters.country ? 1 : 0) +
     (filters.language ? 1 : 0) +
     (filters.publisher ? 1 : 0) +
     (filters.openOnly ? 1 : 0);
@@ -136,113 +200,224 @@ export function HomePage({
   const canSaveShelf = hasActiveFilters || searchQuery.trim().length > 0;
 
   useEffect(() => {
+    const controller = new AbortController();
     void api
-      .getSmartShelves()
+      .getSmartShelves(controller.signal)
       .then((res) => setSmartShelves(res.shelves))
-      .catch(() => {});
+      .catch((err) => {
+        if (!isAbortError(err)) {
+          // non-fatal on initial load
+        }
+      });
+    return () => controller.abort();
   }, [refreshTrigger]);
 
   const handleSaveShelf = async () => {
     const trimmed = newShelfName.trim();
     if (!trimmed) return;
+    setMutationError(null);
     try {
+      const cleanFilters: SearchFilters = { ...filters };
+      if (effectivePack) {
+        cleanFilters.pack = effectivePack;
+      } else {
+        delete cleanFilters.pack;
+      }
       const res = await api.saveSmartShelf({
         name: trimmed,
         query: searchQuery.trim(),
         sort,
-        filters: { ...filters, pack: effectivePack || undefined },
+        filters: cleanFilters,
       });
       setSmartShelves((prev) => [...prev.filter((s) => s.id !== res.shelf.id), res.shelf]);
       setNewShelfName('');
       setSavingShelf(false);
-    } catch {
-      // keep form open on error
+    } catch (err) {
+      setMutationError(err instanceof Error ? err.message : 'Failed to save shelf.');
     }
   };
 
   const handleApplyShelf = (shelf: SmartShelf) => {
-    const nextPack = shelf.filters.pack ?? '';
+    const nextPack = shelf.filters.pack ? shelf.filters.pack : null;
     onActivePackChange(nextPack);
     onSortChange(shelf.sort || 'popular');
-    onFiltersChange({ ...shelf.filters, pack: nextPack || undefined });
+    const nextFilters = { ...shelf.filters };
+    delete nextFilters.pack;
+    setTagDraft(nextFilters.tag ?? '');
+    onFiltersChange(nextFilters);
     onSearchQueryChange?.(shelf.query ?? '');
   };
 
   const handleDeleteShelf = async (id: string) => {
+    setMutationError(null);
     try {
       await api.deleteSmartShelf(id);
       setSmartShelves((prev) => prev.filter((s) => s.id !== id));
-    } catch {
-      // ignore
+    } catch (err) {
+      setMutationError(err instanceof Error ? err.message : 'Failed to remove shelf.');
     }
   };
 
   useEffect(() => {
     if (!prefsLoaded) return;
+    const controller = new AbortController();
     void api
-      .getFilters(effectivePack || undefined)
+      .getFilters(effectivePack || undefined, controller.signal)
       .then(setAvailableFilters)
       .catch(() => {});
+    return () => controller.abort();
   }, [prefsLoaded, effectivePack, refreshTrigger]);
 
   useEffect(() => {
-    let cancelled = false;
-    Promise.all([api.getFeatured(), api.getRecentReading({ limit: 8 })])
-      .then(([fRes, rRes]) => {
-        if (cancelled) return;
-        setFeatured(fRes.featured);
-        setRecent(rRes.recent);
-        setRecentTotalCount(rRes.totalCount);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
+    const controller = new AbortController();
+    void Promise.allSettled([
+      api.getFeatured(controller.signal),
+      api.getRecentReading({ limit: 8, signal: controller.signal }),
+    ]).then(([fResult, rResult]) => {
+      if (controller.signal.aborted) return;
+      if (fResult.status === 'fulfilled') {
+        setFeatured(fResult.value.featured);
+      }
+      if (rResult.status === 'fulfilled') {
+        setRecent(rResult.value.recent);
+        setRecentTotalCount(rResult.value.totalCount);
+      }
+    });
+    return () => controller.abort();
   }, [refreshTrigger]);
 
+  // First page fetch
   useEffect(() => {
     if (!prefsLoaded) return;
-    let cancelled = false;
+    loadMoreAbortRef.current?.abort();
+    loadMoreAbortRef.current = null;
+    setLoadingMore(false);
+
+    const controller = new AbortController();
+    const requestFilters: SearchFilters = {
+      ...filters,
+      pack: effectivePack || undefined,
+    };
+    const key = JSON.stringify({
+      q: searchQuery.trim(),
+      sort,
+      filters: requestFilters,
+      refreshTrigger,
+      retryCount,
+    });
+    queryKeyRef.current = key;
+
     setLoading(true);
     setLoadError(null);
     const timer = setTimeout(
       () => {
         api
-          .getSeriesList(searchQuery.trim(), sort, {
-            ...filters,
-            pack: effectivePack || undefined,
+          .getSeriesList(searchQuery.trim(), sort, requestFilters, {
+            limit: PAGE_SIZE,
+            offset: 0,
+            signal: controller.signal,
           })
           .then((sRes) => {
-            if (cancelled) return;
+            if (controller.signal.aborted) return;
             setSeriesList(sRes.series);
             setMatchingIssues(sRes.issues ?? []);
+            const nextTotal = sRes.totalCount ?? sRes.series.length;
+            setTotalCount(nextTotal);
+            setHasMore(sRes.hasMore ?? sRes.series.length < nextTotal);
             setHasLoaded(true);
           })
           .catch((err) => {
-            if (cancelled) return;
+            if (controller.signal.aborted || isAbortError(err)) return;
             setLoadError(
               err instanceof Error ? err.message : 'Failed to load magazines from catalog.'
             );
             setHasLoaded(true);
           })
           .finally(() => {
-            if (!cancelled) setLoading(false);
+            if (!controller.signal.aborted) setLoading(false);
           });
       },
       searchQuery.trim() ? 150 : 0
     );
 
     return () => {
-      cancelled = true;
+      controller.abort();
       clearTimeout(timer);
     };
   }, [prefsLoaded, searchQuery, sort, filters, effectivePack, refreshTrigger, retryCount]);
+
+  const loadMore = useCallback(() => {
+    if (loading || loadingMore || !hasMore || !prefsLoaded) return;
+    const activeKey = queryKeyRef.current;
+    const offset = seriesList.length;
+    const controller = new AbortController();
+    loadMoreAbortRef.current = controller;
+    setLoadingMore(true);
+
+    const requestFilters: SearchFilters = {
+      ...filters,
+      pack: effectivePack || undefined,
+    };
+
+    void api
+      .getSeriesList(searchQuery.trim(), sort, requestFilters, {
+        limit: PAGE_SIZE,
+        offset,
+        signal: controller.signal,
+      })
+      .then((sRes) => {
+        if (controller.signal.aborted || queryKeyRef.current !== activeKey) return;
+        setSeriesList((prev) => {
+          const seen = new Set(prev.map((item) => item.id));
+          const merged = [...prev];
+          for (const item of sRes.series) {
+            if (!seen.has(item.id)) {
+              seen.add(item.id);
+              merged.push(item);
+            }
+          }
+          return merged;
+        });
+        const nextTotal = sRes.totalCount ?? offset + sRes.series.length;
+        setTotalCount(nextTotal);
+        setHasMore(sRes.hasMore ?? (sRes.series.length > 0 && offset + sRes.series.length < nextTotal));
+      })
+      .catch((err) => {
+        if (controller.signal.aborted || isAbortError(err)) return;
+        setMutationError(err instanceof Error ? err.message : 'Failed to load more magazines.');
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setLoadingMore(false);
+          loadMoreAbortRef.current = null;
+        }
+      });
+  }, [loading, loadingMore, hasMore, prefsLoaded, seriesList.length, filters, effectivePack, searchQuery, sort]);
+
+  useEffect(() => {
+    const el = sentinelRef.current;
+    if (!el || !hasMore || loading || loadingMore) return;
+    if (typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          loadMore();
+        }
+      },
+      { rootMargin: '400px 0px' }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [hasMore, loading, loadingMore, loadMore]);
 
   const filterBar = (
     <div className="space-y-2">
       {/* Mobile Filter Toggle */}
       <div className="flex items-center justify-between gap-2 md:hidden">
         <button
+          type="button"
+          aria-expanded={mobileFiltersOpen}
+          aria-controls="catalog-filter-controls"
           onClick={() => setMobileFiltersOpen((v) => !v)}
           className={`flex min-h-10 items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium transition ${
             mobileFiltersOpen || hasActiveFilters
@@ -261,7 +436,8 @@ export function HomePage({
 
         {hasActiveFilters && (
           <button
-            onClick={() => onFiltersChange({ pack: effectivePack || undefined })}
+            type="button"
+            onClick={handleClearFilters}
             className="flex min-h-10 items-center gap-1 rounded-lg px-2.5 py-2 text-xs text-amber-300 hover:bg-zinc-800"
           >
             <X className="h-3.5 w-3.5" />
@@ -271,19 +447,21 @@ export function HomePage({
       </div>
 
       <div
+        id="catalog-filter-controls"
         className={`${
           mobileFiltersOpen ? 'grid' : 'hidden'
         } grid-cols-1 gap-2 rounded-xl border border-zinc-800/80 bg-[#171a21]/70 p-3.5 text-sm sm:grid-cols-2 md:flex md:flex-wrap md:items-center md:px-3.5 md:py-2.5 md:text-xs`}
       >
-        <span className="hidden md:flex items-center gap-1.5 font-medium text-zinc-400">
+        <span className="hidden items-center gap-1.5 font-medium text-zinc-400 md:flex">
           <Filter className="h-3.5 w-3.5 text-amber-400" />
           Filters:
         </span>
 
         <select
+          aria-label="Filter by era"
           value={filters.decade ?? ''}
           onChange={(e) => updateFilters({ decade: e.target.value || undefined })}
-          className="rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-2 text-sm text-zinc-200 outline-none focus:border-amber-500 md:py-1 md:text-xs"
+          className="min-h-10 rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-2 text-sm text-zinc-200 outline-none focus:border-amber-500 md:min-h-0 md:py-1 md:text-xs"
         >
           {DECADE_OPTIONS.map((opt) => (
             <option key={opt.value} value={opt.value}>
@@ -293,12 +471,13 @@ export function HomePage({
         </select>
 
         <select
+          aria-label="Filter by minimum issue count"
           value={filters.minIssues ?? 1}
           onChange={(e) => {
             const val = Number(e.target.value);
             updateFilters({ minIssues: val > 1 ? val : undefined });
           }}
-          className="rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-2 text-sm text-zinc-200 outline-none focus:border-amber-500 md:py-1 md:text-xs"
+          className="min-h-10 rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-2 text-sm text-zinc-200 outline-none focus:border-amber-500 md:min-h-0 md:py-1 md:text-xs"
         >
           <option value={1}>Any issue count</option>
           <option value={2}>2+ issues</option>
@@ -308,9 +487,10 @@ export function HomePage({
 
         {availableFilters.categories.length > 0 && (
           <select
+            aria-label="Filter by category"
             value={filters.category ?? ''}
             onChange={(e) => updateFilters({ category: e.target.value || undefined })}
-            className="w-full rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-2 text-sm text-zinc-200 outline-none focus:border-amber-500 md:w-auto md:max-w-[200px] md:py-1 md:text-xs"
+            className="min-h-10 w-full rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-2 text-sm text-zinc-200 outline-none focus:border-amber-500 md:min-h-0 md:w-auto md:max-w-[200px] md:py-1 md:text-xs"
           >
             <option value="">All Categories</option>
             {availableFilters.categories.map((c) => (
@@ -322,14 +502,15 @@ export function HomePage({
         )}
 
         <div className="flex w-full items-center gap-1 md:w-auto">
-          <Tag className="hidden h-3 w-3 shrink-0 text-zinc-500 md:block" />
+          <Tag className="hidden h-3 w-3 shrink-0 text-zinc-500 md:block" aria-hidden="true" />
           <input
             type="text"
+            aria-label="Filter by tag"
             list="available-tag-options"
-            value={filters.tag ?? ''}
-            onChange={(e) => updateFilters({ tag: e.target.value || undefined })}
+            value={tagDraft}
+            onChange={(e) => setTagDraft(e.target.value)}
             placeholder="Tag (e.g. short stories)"
-            className="w-full rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-2 text-sm text-zinc-200 placeholder-zinc-500 outline-none focus:border-amber-500 md:w-40 md:py-1 md:text-xs"
+            className="min-h-10 w-full rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-2 text-sm text-zinc-200 placeholder-zinc-500 outline-none focus:border-amber-500 md:min-h-0 md:w-40 md:py-1 md:text-xs"
           />
           {availableFilters.tags.length > 0 && (
             <datalist id="available-tag-options">
@@ -340,11 +521,28 @@ export function HomePage({
           )}
         </div>
 
+        {availableFilters.countries.length > 0 && (
+          <select
+            aria-label="Filter by country"
+            value={filters.country ?? ''}
+            onChange={(e) => updateFilters({ country: e.target.value || undefined })}
+            className="min-h-10 w-full rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-2 text-sm text-zinc-200 outline-none focus:border-amber-500 md:min-h-0 md:w-auto md:max-w-[160px] md:py-1 md:text-xs"
+          >
+            <option value="">All Countries</option>
+            {availableFilters.countries.map((c) => (
+              <option key={c} value={c}>
+                {c}
+              </option>
+            ))}
+          </select>
+        )}
+
         {availableFilters.languages.length > 0 && (
           <select
+            aria-label="Filter by language"
             value={filters.language ?? ''}
             onChange={(e) => updateFilters({ language: e.target.value || undefined })}
-            className="w-full rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-2 text-sm text-zinc-200 outline-none focus:border-amber-500 md:w-auto md:max-w-[150px] md:py-1 md:text-xs"
+            className="min-h-10 w-full rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-2 text-sm text-zinc-200 outline-none focus:border-amber-500 md:min-h-0 md:w-auto md:max-w-[150px] md:py-1 md:text-xs"
           >
             <option value="">All Languages</option>
             {availableFilters.languages.map((l) => (
@@ -357,9 +555,10 @@ export function HomePage({
 
         {availableFilters.publishers.length > 0 && (
           <select
+            aria-label="Filter by publisher"
             value={filters.publisher ?? ''}
             onChange={(e) => updateFilters({ publisher: e.target.value || undefined })}
-            className="w-full rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-2 text-sm text-zinc-200 outline-none focus:border-amber-500 md:w-auto md:max-w-[170px] md:py-1 md:text-xs"
+            className="min-h-10 w-full rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-2 text-sm text-zinc-200 outline-none focus:border-amber-500 md:min-h-0 md:w-auto md:max-w-[170px] md:py-1 md:text-xs"
           >
             <option value="">All Publishers</option>
             {availableFilters.publishers.map((p) => (
@@ -371,6 +570,8 @@ export function HomePage({
         )}
 
         <button
+          type="button"
+          aria-pressed={Boolean(filters.openOnly)}
           onClick={() => updateFilters({ openOnly: !filters.openOnly || undefined })}
           className={`min-h-10 rounded-md border px-2.5 py-2 font-medium transition md:min-h-0 md:py-1 ${
             filters.openOnly
@@ -402,8 +603,9 @@ export function HomePage({
               className="flex items-center gap-1.5"
             >
               <input
+                ref={shelfNameInputRef}
                 type="text"
-                autoFocus
+                aria-label="Smart shelf name"
                 value={newShelfName}
                 onChange={(e) => setNewShelfName(e.target.value)}
                 placeholder="Shelf name..."
@@ -417,6 +619,7 @@ export function HomePage({
               </button>
               <button
                 type="button"
+                aria-label="Cancel saving shelf"
                 onClick={() => {
                   setSavingShelf(false);
                   setNewShelfName('');
@@ -430,8 +633,9 @@ export function HomePage({
 
           {hasActiveFilters && (
             <button
-              onClick={() => onFiltersChange({ pack: effectivePack || undefined })}
-              className="hidden md:flex items-center gap-1 rounded-md px-2 py-1 text-amber-300 hover:bg-zinc-800"
+              type="button"
+              onClick={handleClearFilters}
+              className="hidden items-center gap-1 rounded-md px-2 py-1 text-amber-300 hover:bg-zinc-800 md:flex"
             >
               <X className="h-3 w-3" />
               Clear
@@ -463,6 +667,7 @@ export function HomePage({
                 type="button"
                 onClick={() => void handleDeleteShelf(shelf.id)}
                 title={`Remove shelf "${shelf.name}"`}
+                aria-label={`Remove shelf ${shelf.name}`}
                 className="pr-2 pl-0.5 text-zinc-500 hover:text-rose-400"
               >
                 <X className="h-3 w-3" />
@@ -471,11 +676,50 @@ export function HomePage({
           ))}
         </div>
       )}
+
+      {mutationError && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-200"
+        >
+          <span className="flex items-center gap-2">
+            <AlertCircle className="h-3.5 w-3.5 shrink-0 text-red-400" />
+            {mutationError}
+          </span>
+          <button
+            type="button"
+            onClick={() => setMutationError(null)}
+            aria-label="Dismiss error"
+            className="rounded p-1 text-red-300 hover:bg-red-500/20"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
     </div>
   );
 
+  const countLabel = (() => {
+    if (searchQuery.trim()) {
+      if (!hasLoaded && loading) return null;
+      return `${seriesList.length.toLocaleString()} of ${totalCount.toLocaleString()} series${
+        matchingIssues.length > 0 ? ` • ${matchingIssues.length} issues` : ''
+      }`;
+    }
+    if (hasLoaded) {
+      if (totalCount > seriesList.length) {
+        return `Showing ${seriesList.length.toLocaleString()} of ${totalCount.toLocaleString()} Series`;
+      }
+      return `${totalCount.toLocaleString()} Series`;
+    }
+    if (catalogStatus) {
+      return `${(activePackInfo ? activePackInfo.seriesCount : catalogStatus.seriesCount).toLocaleString()} Series`;
+    }
+    return null;
+  })();
+
   return (
-    <main className="safe-bottom safe-x mx-auto max-w-7xl px-4 py-8 sm:px-6 space-y-10">
+    <main className="safe-pb-8 safe-px-4 sm:safe-px-6 mx-auto max-w-7xl space-y-10 py-8">
       {/* Continue Reading */}
       {!searchQuery.trim() && recent.length > 0 && (
         <section>
@@ -487,13 +731,13 @@ export function HomePage({
             <button
               type="button"
               onClick={() => setHistoryOpen(true)}
-              className="flex items-center gap-1 text-xs font-medium text-zinc-400 transition hover:text-amber-300"
+              className="flex min-h-9 items-center gap-1 text-xs font-medium text-zinc-400 transition hover:text-amber-300"
             >
               <span>View more{recentTotalCount > 8 ? ` (${recentTotalCount})` : ''}</span>
               <ArrowRight className="h-3.5 w-3.5" />
             </button>
           </div>
-          <div className="flex gap-3 overflow-x-auto pb-2 snap-x snap-mandatory">
+          <div className="flex snap-x snap-mandatory gap-3 overflow-x-auto pb-2">
             {recent.map((item) => {
               const pct =
                 item.total_pages > 0
@@ -507,7 +751,7 @@ export function HomePage({
                   <button
                     type="button"
                     onClick={() => onOpenReader(item.identifier, item.series_name || item.title)}
-                    className="flex min-w-0 flex-1 items-center gap-3.5 p-3 pr-8 text-left"
+                    className="flex min-w-0 flex-1 items-center gap-3.5 p-3 pr-10 text-left"
                   >
                     <div className="h-20 w-14 shrink-0 overflow-hidden rounded-md bg-zinc-900 ring-1 ring-zinc-800">
                       <CoverImage
@@ -540,6 +784,7 @@ export function HomePage({
                   <button
                     type="button"
                     onClick={() => {
+                      setMutationError(null);
                       void api
                         .removeReadingHistoryItem(item.identifier)
                         .then(() => api.getRecentReading({ limit: 8 }))
@@ -547,11 +792,15 @@ export function HomePage({
                           setRecent(rRes.recent);
                           setRecentTotalCount(rRes.totalCount);
                         })
-                        .catch(() => {});
+                        .catch((err) => {
+                          setMutationError(
+                            err instanceof Error ? err.message : 'Failed to remove reading history item.'
+                          );
+                        });
                     }}
                     title="Remove from history"
-                    aria-label="Remove from history"
-                    className="absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded-md text-zinc-500 opacity-70 transition hover:bg-zinc-800 hover:text-zinc-200 group-hover:opacity-100"
+                    aria-label={`Remove ${item.title} from history`}
+                    className="absolute right-1.5 top-1.5 flex h-9 w-9 items-center justify-center rounded-md text-zinc-500 opacity-70 transition hover:bg-zinc-800 hover:text-zinc-200 group-hover:opacity-100 sm:h-7 sm:w-7"
                   >
                     <X className="h-3.5 w-3.5" />
                   </button>
@@ -565,7 +814,7 @@ export function HomePage({
       {/* Magazine Catalog */}
       <section className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
             {searchQuery.trim() ? (
               <Search className="h-4 w-4 text-amber-400" />
             ) : (
@@ -578,32 +827,27 @@ export function HomePage({
                 ? activePackInfo.label
                 : 'Catalog Shelf'}
             </h1>
-            {searchQuery.trim() ? (
-              !hasLoaded && loading ? null : (
-                <span className="flex items-center gap-1.5 rounded-full bg-zinc-800/90 px-2.5 py-0.5 font-mono-code text-xs text-zinc-400">
-                  {loading && <Loader2 className="h-3 w-3 animate-spin text-amber-400" />}
-                  {seriesList.length} series{matchingIssues.length > 0 ? ` • ${matchingIssues.length} issues` : ''}
-                </span>
-              )
-            ) : (
-              catalogStatus && (
-                <span className="flex items-center gap-1.5 rounded-full bg-zinc-800/90 px-2.5 py-0.5 font-mono-code text-xs text-zinc-400">
-                  {loading && <Loader2 className="h-3 w-3 animate-spin text-amber-400" />}
-                  {(activePackInfo ? activePackInfo.seriesCount : catalogStatus.seriesCount).toLocaleString()} Series
-                </span>
-              )
+            {countLabel && (
+              <span className="flex items-center gap-1.5 rounded-full bg-zinc-800/90 px-2.5 py-0.5 font-mono-code text-xs text-zinc-400">
+                {loading && <Loader2 className="h-3 w-3 animate-spin text-amber-400" />}
+                {countLabel}
+              </span>
             )}
           </div>
 
-          <div className="flex max-w-full items-center gap-1.5 overflow-x-auto rounded-lg border border-zinc-800 bg-zinc-900/70 p-1 text-xs">
+          <div
+            role="group"
+            aria-label="Sort magazines"
+            className="flex max-w-full items-center gap-1.5 overflow-x-auto rounded-lg border border-zinc-800 bg-zinc-900/70 p-1 text-xs"
+          >
             {(['popular', 'issues', 'name', 'year'] as const).map((s) => (
               <button
                 key={s}
+                type="button"
+                aria-pressed={sort === s}
                 onClick={() => onSortChange(s)}
-                className={`whitespace-nowrap rounded-md px-2.5 py-1.5 font-medium transition sm:py-1 ${
-                  sort === s
-                    ? 'bg-zinc-800 text-amber-300'
-                    : 'text-zinc-400 hover:text-zinc-200'
+                className={`min-h-8 whitespace-nowrap rounded-md px-2.5 py-1.5 font-medium transition sm:min-h-0 sm:py-1 ${
+                  sort === s ? 'bg-zinc-800 text-amber-300' : 'text-zinc-400 hover:text-zinc-200'
                 }`}
               >
                 {s === 'popular'
@@ -619,13 +863,14 @@ export function HomePage({
         </div>
 
         {installedPacks.length > 1 && (
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-1" role="group" aria-label="Filter by catalog pack">
             {installedPacks.map((p) => (
               <button
                 key={p.id}
                 type="button"
+                aria-pressed={effectivePack === p.id}
                 onClick={() => handleSelectPack(p.id)}
-                className={`whitespace-nowrap rounded-full border px-3.5 py-1.5 text-xs font-medium transition ${
+                className={`min-h-9 whitespace-nowrap rounded-full border px-3.5 py-1.5 text-xs font-medium transition sm:min-h-0 ${
                   effectivePack === p.id
                     ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
                     : 'border-zinc-800 bg-zinc-900/70 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
@@ -639,8 +884,9 @@ export function HomePage({
             ))}
             <button
               type="button"
-              onClick={() => handleSelectPack('')}
-              className={`whitespace-nowrap rounded-full border px-3.5 py-1.5 text-xs font-medium transition ${
+              aria-pressed={effectivePack === ''}
+              onClick={() => handleSelectPack(null)}
+              className={`min-h-9 whitespace-nowrap rounded-full border px-3.5 py-1.5 text-xs font-medium transition sm:min-h-0 ${
                 effectivePack === ''
                   ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
                   : 'border-zinc-800 bg-zinc-900/70 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
@@ -673,71 +919,106 @@ export function HomePage({
         ) : catalogStatus && !catalogStatus.available ? (
           <div className="rounded-2xl border border-dashed border-amber-500/30 bg-amber-500/5 p-12 text-center">
             <BookMarked className="mx-auto h-10 w-10 text-amber-400/80" />
-            <h3 className="mt-3 text-base font-medium text-zinc-100">
-              No catalog downloaded yet
-            </h3>
+            <h3 className="mt-3 text-base font-medium text-zinc-100">No catalog downloaded yet</h3>
             <p className="mx-auto mt-1 max-w-md text-xs text-zinc-400">
-              Open <strong className="text-zinc-200">Settings → Catalog</strong> to check for and download the latest magazine catalog snapshot.
+              Open <strong className="text-zinc-200">Settings → Catalog</strong> to check for and
+              download the latest magazine catalog snapshot.
             </p>
+            {onOpenCatalogSettings && (
+              <button
+                type="button"
+                onClick={onOpenCatalogSettings}
+                className="mt-4 rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400"
+              >
+                Open Catalog Packs
+              </button>
+            )}
           </div>
         ) : seriesList.length === 0 && matchingIssues.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-zinc-800 bg-zinc-900/30 p-12 text-center">
             <BookMarked className="mx-auto h-10 w-10 text-zinc-600" />
-            <h3 className="mt-3 text-base font-medium text-zinc-200">
-              No matching results found
-            </h3>
+            <h3 className="mt-3 text-base font-medium text-zinc-200">No matching results found</h3>
             <p className="mx-auto mt-1 max-w-md text-xs text-zinc-400">
               Try clearing active filters or searching different keywords.
             </p>
+            {(hasActiveFilters || searchQuery.trim()) && (
+              <button
+                type="button"
+                onClick={handleResetAll}
+                className="mt-4 rounded-lg border border-zinc-700 bg-zinc-800 px-4 py-2 text-xs font-medium text-zinc-100 transition hover:border-amber-500/50 hover:text-amber-300"
+              >
+                Reset Filters &amp; Search
+              </button>
+            )}
           </div>
         ) : (
           <div className="space-y-8">
             {seriesList.length > 0 && (
-              <div
-                className={`grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 transition-opacity ${
-                  loading ? 'opacity-60' : 'opacity-100'
-                }`}
-              >
-                {seriesList.map((s) => (
-                  <button
-                    key={s.id}
-                    onClick={() => onOpenSeries(s.id, s.name)}
-                    className="group flex flex-col overflow-hidden rounded-xl border border-zinc-800/80 bg-[#171a21] text-left transition hover:-translate-y-0.5 hover:border-amber-500/50 hover:shadow-lg hover:shadow-black/40"
-                  >
-                    <div className="relative aspect-[3/4] w-full overflow-hidden bg-zinc-900">
-                      {s.cover_identifier ? (
-                        <CoverImage
-                          src={coverUrl(s.cover_identifier)}
-                          alt={s.name}
-                          className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
-                          iconClassName="h-10 w-10 text-zinc-700"
-                        />
-                      ) : (
-                        <div className="flex h-full w-full items-center justify-center text-zinc-700">
-                          <BookMarked className="h-10 w-10" />
+              <>
+                <div
+                  className={`grid grid-cols-2 gap-4 transition-opacity sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 ${
+                    loading ? 'opacity-60' : 'opacity-100'
+                  }`}
+                >
+                  {seriesList.map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => onOpenSeries(s.id, s.name)}
+                      className="group flex flex-col overflow-hidden rounded-xl border border-zinc-800/80 bg-[#171a21] text-left transition hover:-translate-y-0.5 hover:border-amber-500/50 hover:shadow-lg hover:shadow-black/40"
+                    >
+                      <div className="relative aspect-[3/4] w-full overflow-hidden bg-zinc-900">
+                        {s.cover_identifier ? (
+                          <CoverImage
+                            src={coverUrl(s.cover_identifier)}
+                            alt={s.name}
+                            className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                            iconClassName="h-10 w-10 text-zinc-700"
+                          />
+                        ) : (
+                          <div className="flex h-full w-full items-center justify-center text-zinc-700">
+                            <BookMarked className="h-10 w-10" />
+                          </div>
+                        )}
+                        <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/40 to-transparent p-3 pt-8">
+                          <span className="inline-block rounded-md bg-black/70 px-2 py-0.5 font-mono-code text-[11px] font-medium text-amber-300 ring-1 ring-white/10">
+                            {s.issue_count} {s.issue_count === 1 ? 'issue' : 'issues'}
+                          </span>
                         </div>
-                      )}
-                      <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/40 to-transparent p-3 pt-8">
-                        <span className="inline-block rounded-md bg-black/70 px-2 py-0.5 font-mono-code text-[11px] font-medium text-amber-300 ring-1 ring-white/10">
-                          {s.issue_count} {s.issue_count === 1 ? 'issue' : 'issues'}
-                        </span>
                       </div>
-                    </div>
-                    <div className="p-3">
-                      <div className="line-clamp-1 font-medium text-zinc-100 group-hover:text-amber-300">
-                        {s.name}
+                      <div className="p-3">
+                        <div className="line-clamp-1 font-medium text-zinc-100 group-hover:text-amber-300">
+                          {s.name}
+                        </div>
+                        <div className="mt-1 text-xs text-zinc-500">
+                          {s.first_year
+                            ? s.last_year && s.last_year !== s.first_year
+                              ? `${s.first_year}–${s.last_year}`
+                              : `${s.first_year}`
+                            : 'Undated'}
+                        </div>
                       </div>
-                      <div className="mt-1 text-xs text-zinc-500">
-                        {s.first_year
-                          ? s.last_year && s.last_year !== s.first_year
-                            ? `${s.first_year}–${s.last_year}`
-                            : `${s.first_year}`
-                          : 'Undated'}
-                      </div>
-                    </div>
-                  </button>
-                ))}
-              </div>
+                    </button>
+                  ))}
+                </div>
+
+                {(hasMore || loadingMore) && (
+                  <div ref={sentinelRef} className="flex flex-col items-center gap-3 pt-2">
+                    <span className="font-mono-code text-xs text-zinc-500">
+                      Showing {seriesList.length.toLocaleString()} of {totalCount.toLocaleString()} series
+                    </span>
+                    <button
+                      type="button"
+                      onClick={loadMore}
+                      disabled={loadingMore}
+                      className="flex min-h-10 items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-900 px-5 py-2 text-xs font-medium text-zinc-200 transition hover:border-amber-500/50 hover:text-amber-300 disabled:opacity-60"
+                    >
+                      {loadingMore && <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-400" />}
+                      {loadingMore ? 'Loading more...' : 'Load More Series'}
+                    </button>
+                  </div>
+                )}
+              </>
             )}
 
             {searchQuery.trim() && matchingIssues.length > 0 && (
@@ -764,7 +1045,7 @@ export function HomePage({
                           iconClassName="h-5 w-5 text-zinc-700"
                         />
                       </button>
-                      <div className="min-w-0 flex-1 flex flex-col justify-between">
+                      <div className="flex min-w-0 flex-1 flex-col justify-between">
                         <button
                           type="button"
                           onClick={() => onOpenReader(hit.identifier, hit.seriesName || hit.title)}
@@ -814,15 +1095,14 @@ export function HomePage({
             {featured.map((f) => (
               <button
                 key={f.id}
+                type="button"
                 onClick={() => onOpenSeries(f.id, f.name)}
                 className="group flex flex-col justify-between rounded-xl border border-zinc-800/80 bg-[#171a21] p-4 text-left transition hover:border-amber-500/40 hover:bg-[#1c2029]"
               >
                 <div>
                   <div className="flex items-center justify-between gap-2">
                     <h3 className="font-medium text-zinc-100 group-hover:text-amber-300">{f.name}</h3>
-                    <span className="font-mono-code text-[11px] text-zinc-500">
-                      {f.yearsHint}
-                    </span>
+                    <span className="font-mono-code text-[11px] text-zinc-500">{f.yearsHint}</span>
                   </div>
                   <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">{f.tagline}</p>
                 </div>

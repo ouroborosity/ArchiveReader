@@ -23,6 +23,8 @@ export default tseslint.config(
       'jsx-a11y/click-events-have-key-events': 'warn',
       'jsx-a11y/no-static-element-interactions': 'warn',
       'jsx-a11y/no-noninteractive-element-interactions': 'warn',
+      // Async fetch effects legitimately set loading/reset state at the start of an effect
+      'react-hooks/set-state-in-effect': 'off',
     },
   }
 );

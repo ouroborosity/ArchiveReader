@@ -1,33 +1,53 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertCircle, ExternalLink, Loader2, Lock, RotateCcw } from 'lucide-react';
 import {
-  AlertCircle,
-  ArrowLeft,
-  Bookmark,
-  BookOpen,
-  Columns2,
-  ExternalLink,
-  FileText,
-  Film,
-  Loader2,
-  Lock,
-  Maximize2,
-  Minimize2,
-  RotateCcw,
-  Rows3,
-  ZoomIn,
-  ZoomOut,
-} from 'lucide-react';
-import { ApiError, api, archiveDetailsUrl, coverUrl, type Issue, type ReaderManifest } from '../api';
+  ApiError,
+  api,
+  archiveDetailsUrl,
+  coverUrl,
+  type Issue,
+  type ReaderManifest,
+  type ReaderPrefs,
+  type ReaderViewMode,
+  type ReadingDirection,
+} from '../api';
+import { ReaderBookmarksDrawer } from './reader/ReaderBookmarksDrawer';
+import { ReaderFilmstrip } from './reader/ReaderFilmstrip';
+import {
+  canGoNext,
+  canGoPrev,
+  computeNextPage,
+  computePrevPage,
+  computeVisiblePages,
+  getDisplayOrderedPages,
+  getPrefetchPages,
+} from './reader/readerMath';
+import { ReaderScrollView, type ReaderScrollViewHandle } from './reader/ReaderScrollView';
+import { ReaderToolbar } from './reader/ReaderToolbar';
+import { ShortcutHelpModal } from './reader/ShortcutHelpModal';
 
 interface ReaderPageProps {
   identifier: string;
   magazineName?: string;
+  initialPrefs?: ReaderPrefs;
+  onPrefsChange?: (patch: ReaderPrefs) => void;
   onBack: (seriesId?: string) => void;
 }
 
-type ViewMode = 'spread' | 'single' | 'scroll';
+const MIN_ZOOM = 0.5;
+const MAX_ZOOM = 3.0;
 
-export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps) {
+function clampZoom(z: number): number {
+  return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Number(z.toFixed(2))));
+}
+
+export function ReaderPage({
+  identifier,
+  magazineName,
+  initialPrefs,
+  onPrefsChange,
+  onBack,
+}: ReaderPageProps) {
   const [manifest, setManifest] = useState<ReaderManifest | null>(null);
   const [issue, setIssue] = useState<Issue | null>(null);
   const [loading, setLoading] = useState(true);
@@ -37,25 +57,37 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
 
   const [currentPage, setCurrentPage] = useState(0);
   const [bookmarks, setBookmarks] = useState<number[]>([]);
-  const [viewMode, setViewMode] = useState<ViewMode>(() =>
-    typeof window !== 'undefined' && window.innerWidth < 768 ? 'single' : 'spread'
-  );
+  const [viewMode, setViewModeState] = useState<ReaderViewMode>(() => {
+    if (initialPrefs?.viewMode) return initialPrefs.viewMode;
+    return typeof window !== 'undefined' && window.innerWidth < 768 ? 'single' : 'spread';
+  });
   const [isCompactViewport, setIsCompactViewport] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth < 768 : false
   );
-  const [coverOffset, setCoverOffset] = useState(true);
+  const [coverOffset, setCoverOffsetState] = useState<boolean>(
+    initialPrefs?.coverOffset ?? true
+  );
+  const [readingDirection, setReadingDirectionState] = useState<ReadingDirection>(
+    initialPrefs?.readingDirection ?? 'ltr'
+  );
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [chromeVisible, setChromeVisible] = useState(true);
   const [showFilmstrip, setShowFilmstrip] = useState(false);
+  const [showBookmarks, setShowBookmarks] = useState(false);
+  const [showShortcuts, setShowShortcuts] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [displayedSpread, setDisplayedSpread] = useState<{ pages: number[]; width: number } | null>(null);
+  const [displayedSpread, setDisplayedSpread] = useState<{ pages: number[]; width: number } | null>(
+    null
+  );
   const [spreadLoading, setSpreadLoading] = useState(false);
   const [retryKey, setRetryKey] = useState(0);
   const [scrubPage, setScrubPage] = useState<number | null>(null);
-
   const [failedPages, setFailedPages] = useState<Record<string, boolean>>({});
   const [pageRetryNonce, setPageRetryNonce] = useState<Record<number, number>>({});
+
+  // Skip no-op initial saveReaderProgress immediately after opening an issue.
+  const userInteractedRef = useRef(false);
   const pendingProgressRef = useRef<{
     identifier: string;
     currentPage: number;
@@ -66,7 +98,20 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
   const containerRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const stageContentRef = useRef<HTMLDivElement | null>(null);
+  const scrollViewRef = useRef<ReaderScrollViewHandle | null>(null);
   const isScrubbingRef = useRef(false);
+  const scrubValueRef = useRef<number | null>(null);
+  const dragPanRef = useRef<{
+    active: boolean;
+    pointerId: number;
+    startX: number;
+    startY: number;
+    startPanX: number;
+    startPanY: number;
+    maxPanX: number;
+    maxPanY: number;
+    moved: boolean;
+  } | null>(null);
   const touchStateRef = useRef<{
     mode: 'none' | 'pan' | 'swipe' | 'pinch';
     startX: number;
@@ -77,6 +122,8 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
     startPanY: number;
     livePanX: number;
     livePanY: number;
+    rectWidth: number;
+    rectHeight: number;
     startTime: number;
     moved: boolean;
     pinchStartDist: number;
@@ -92,6 +139,8 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
     startPanY: 0,
     livePanX: 0,
     livePanY: 0,
+    rectWidth: 0,
+    rectHeight: 0,
     startTime: 0,
     moved: false,
     pinchStartDist: 0,
@@ -101,6 +150,33 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
   const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
   const singleTapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastTouchTimeRef = useRef(0);
+
+  const setViewMode = useCallback(
+    (mode: ReaderViewMode) => {
+      setViewModeState(mode);
+      onPrefsChange?.({ viewMode: mode });
+    },
+    [onPrefsChange]
+  );
+
+  const setCoverOffset = useCallback(
+    (next: boolean | ((v: boolean) => boolean)) => {
+      setCoverOffsetState((prev) => {
+        const val = typeof next === 'function' ? next(prev) : next;
+        onPrefsChange?.({ coverOffset: val });
+        return val;
+      });
+    },
+    [onPrefsChange]
+  );
+
+  const toggleReadingDirection = useCallback(() => {
+    setReadingDirectionState((prev) => {
+      const next: ReadingDirection = prev === 'ltr' ? 'rtl' : 'ltr';
+      onPrefsChange?.({ readingDirection: next });
+      return next;
+    });
+  }, [onPrefsChange]);
 
   useEffect(() => {
     const onResize = () => setIsCompactViewport(window.innerWidth < 768);
@@ -125,25 +201,59 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
     };
   }, []);
 
+  // Reset per-issue transient state cleanly when switching issues.
   useEffect(() => {
-    let cancelled = false;
+    setDisplayedSpread(null);
+    setSpreadLoading(false);
+    setScrubPage(null);
+    setFailedPages({});
+    setPageRetryNonce({});
+    isScrubbingRef.current = false;
+    scrubValueRef.current = null;
+    userInteractedRef.current = false;
+  }, [identifier]);
+
+  // Always release scrubber lock on global pointerup/pointercancel.
+  useEffect(() => {
+    const finishScrub = () => {
+      if (!isScrubbingRef.current) return;
+      isScrubbingRef.current = false;
+      const target = scrubValueRef.current;
+      scrubValueRef.current = null;
+      if (target !== null) {
+        userInteractedRef.current = true;
+        setCurrentPage(target);
+        if (viewMode === 'scroll') {
+          scrollViewRef.current?.scrollToPage(target);
+        }
+        setScrubPage(null);
+      }
+    };
+    window.addEventListener('pointerup', finishScrub);
+    window.addEventListener('pointercancel', finishScrub);
+    return () => {
+      window.removeEventListener('pointerup', finishScrub);
+      window.removeEventListener('pointercancel', finishScrub);
+    };
+  }, [viewMode]);
+
+  useEffect(() => {
+    const controller = new AbortController();
     setLoading(true);
     setError(null);
     setAccessRestricted(false);
 
     api
-      .getReaderManifest(identifier)
+      .getReaderManifest(identifier, controller.signal)
       .then((res) => {
-        if (cancelled) return;
         setManifest(res.manifest);
         setIssue(res.issue);
-        setCurrentPage(
-          Math.max(0, Math.min(res.progress.currentPage ?? 0, res.manifest.pageCount - 1))
-        );
+        const maxPage = Math.max(0, res.manifest.pageCount - 1);
+        setCurrentPage(Math.max(0, Math.min(res.progress.currentPage ?? 0, maxPage)));
         setBookmarks(res.progress.bookmarks ?? []);
       })
       .catch((err) => {
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
         if (err instanceof ApiError) {
           if (err.data.accessRestricted === true) {
             setAccessRestricted(true);
@@ -155,17 +265,17 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
         setError(err instanceof Error ? err.message : 'Unable to load magazine pages');
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       });
 
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [identifier, retryKey]);
 
-  // Save reading progress (debounced) and flush on unmount
+  // Save reading progress (debounced) only after user interaction, and flush on unmount.
   useEffect(() => {
-    if (!manifest) return;
+    if (!manifest || manifest.pageCount <= 0 || !userInteractedRef.current) return;
     pendingProgressRef.current = {
       identifier,
       currentPage,
@@ -202,39 +312,25 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
     };
   }, [identifier]);
 
-  // Compute visible page indices for current view
-  const visiblePages = useMemo(() => {
-    if (!manifest) return [];
-    const total = manifest.pageCount;
-    if (viewMode === 'single') {
-      return [currentPage];
-    }
-    if (viewMode === 'spread') {
-      if (coverOffset && currentPage === 0) {
-        return [0];
-      }
-      const left = coverOffset
-        ? currentPage % 2 === 1
-          ? currentPage
-          : currentPage - 1
-        : currentPage % 2 === 0
-        ? currentPage
-        : currentPage - 1;
-      const safeLeft = Math.max(0, left);
-      const right = safeLeft + 1;
-      return right < total ? [safeLeft, right] : [safeLeft];
-    }
-    return [];
-  }, [manifest, viewMode, coverOffset, currentPage]);
+  const pageCount = manifest?.pageCount ?? 0;
 
-  const baseWidth = isCompactViewport ? 900 : 1200;
+  const visiblePages = useMemo(
+    () => computeVisiblePages(pageCount, currentPage, viewMode, coverOffset),
+    [pageCount, viewMode, coverOffset, currentPage]
+  );
+
+  const orderedVisiblePages = useMemo(
+    () => getDisplayOrderedPages(visiblePages, readingDirection),
+    [visiblePages, readingDirection]
+  );
+
   const targetWidth = isCompactViewport
     ? zoom > 1.3
       ? 1600
       : 900
     : zoom > 1.3
-    ? 2000
-    : 1200;
+      ? 2000
+      : 1200;
 
   const [requestedWidth, setRequestedWidth] = useState(targetWidth);
   const prevCompactRef = useRef(isCompactViewport);
@@ -253,47 +349,28 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
   }, [targetWidth, requestedWidth, isCompactViewport]);
 
   useEffect(() => {
-    setDisplayedSpread(null);
-    setSpreadLoading(false);
-    setScrubPage(null);
-    isScrubbingRef.current = false;
-  }, [identifier]);
-
-  useEffect(() => {
-    if (scrubPage === null) return;
-    const commitScrub = () => {
-      if (isScrubbingRef.current) {
-        isScrubbingRef.current = false;
-        setCurrentPage(scrubPage);
-        setScrubPage(null);
-      }
-    };
-    window.addEventListener('pointerup', commitScrub);
-    window.addEventListener('pointercancel', commitScrub);
-    return () => {
-      window.removeEventListener('pointerup', commitScrub);
-      window.removeEventListener('pointercancel', commitScrub);
-    };
-  }, [scrubPage]);
-
-  useEffect(() => {
     if (viewMode === 'scroll') {
       setDisplayedSpread(null);
       setSpreadLoading(false);
     }
   }, [viewMode]);
 
-  // Preload all visible pages together so spreads render atomically without snapping
+  // Preload active spread pages atomically so spreads render without snapping.
   useEffect(() => {
-    if (!manifest || viewMode === 'scroll' || visiblePages.length === 0) return;
+    if (!manifest || manifest.pageCount <= 0 || viewMode === 'scroll' || visiblePages.length === 0) {
+      return;
+    }
     let cancelled = false;
     const activeImages: HTMLImageElement[] = [];
+    const failedHere: Record<string, boolean> = {};
     const loadingTimer = setTimeout(() => {
       if (!cancelled) setSpreadLoading(true);
     }, 180);
 
     const loadPage = (pageIdx: number) =>
       new Promise<void>((resolve) => {
+        const retryNonce = pageRetryNonce[pageIdx] ?? 0;
+        const pageKey = `${identifier}:${pageIdx}:${requestedWidth}:${retryNonce}`;
         const img = new Image();
         activeImages.push(img);
         img.onload = () => {
@@ -307,14 +384,22 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
             resolve();
           }
         };
-        img.onerror = () => resolve();
-        img.src = `/api/reader/${encodeURIComponent(identifier)}/page/${pageIdx}?w=${requestedWidth}`;
+        img.onerror = () => {
+          failedHere[pageKey] = true;
+          resolve();
+        };
+        img.src = `/api/reader/${encodeURIComponent(identifier)}/page/${pageIdx}?w=${requestedWidth}${
+          retryNonce > 0 ? `&r=${retryNonce}` : ''
+        }`;
       });
 
     void Promise.all(visiblePages.map(loadPage)).then(() => {
       if (cancelled) return;
       clearTimeout(loadingTimer);
       setSpreadLoading(false);
+      if (Object.keys(failedHere).length > 0) {
+        setFailedPages((prev) => ({ ...prev, ...failedHere }));
+      }
       setDisplayedSpread({ pages: visiblePages, width: requestedWidth });
     });
 
@@ -327,78 +412,93 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
         img.src = '';
       }
     };
-  }, [identifier, manifest, viewMode, visiblePages, requestedWidth]);
+  }, [identifier, manifest, viewMode, visiblePages, requestedWidth, pageRetryNonce]);
 
-  // Prefetch next 3 pages & previous 1 page after active spread is displayed
+  // Prefetch adjacent pages at matching width, capped to 2 concurrent requests.
   useEffect(() => {
-    if (!manifest || viewMode === 'scroll' || visiblePages.length === 0) return;
+    if (!manifest || manifest.pageCount <= 0 || viewMode === 'scroll' || visiblePages.length === 0) {
+      return;
+    }
     const activeReady =
       displayedSpread !== null &&
       displayedSpread.pages.length === visiblePages.length &&
       displayedSpread.pages.every((p, idx) => p === visiblePages[idx]);
     if (!activeReady) return;
 
-    const prefetchImages: HTMLImageElement[] = [];
+    let cancelled = false;
+    const activeImages: HTMLImageElement[] = [];
     const timer = setTimeout(() => {
-      const toPrefetch = [
-        currentPage - 1,
-        currentPage + 1,
-        currentPage + 2,
-        currentPage + 3,
-        currentPage + 4,
-      ].filter((p) => p >= 0 && p < manifest.pageCount && !visiblePages.includes(p));
+      const queue = getPrefetchPages(manifest.pageCount, visiblePages);
+      let inFlight = 0;
 
-      for (const p of toPrefetch) {
-        const img = new Image();
-        img.src = `/api/reader/${encodeURIComponent(identifier)}/page/${p}?w=${baseWidth}`;
-        prefetchImages.push(img);
-      }
+      const pump = () => {
+        while (!cancelled && inFlight < 2 && queue.length > 0) {
+          const pageIdx = queue.shift();
+          if (pageIdx === undefined) break;
+          inFlight += 1;
+          const img = new Image();
+          activeImages.push(img);
+          const done = () => {
+            inFlight -= 1;
+            pump();
+          };
+          img.onload = done;
+          img.onerror = done;
+          img.src = `/api/reader/${encodeURIComponent(identifier)}/page/${pageIdx}?w=${requestedWidth}`;
+        }
+      };
+      pump();
     }, 350);
 
     return () => {
+      cancelled = true;
       clearTimeout(timer);
-      for (const img of prefetchImages) {
+      for (const img of activeImages) {
         img.onload = null;
         img.onerror = null;
         img.src = '';
       }
     };
-  }, [identifier, manifest, currentPage, visiblePages, displayedSpread, viewMode, baseWidth]);
+  }, [identifier, manifest, visiblePages, displayedSpread, viewMode, requestedWidth]);
+
+  const jumpToPage = useCallback(
+    (pageIdx: number) => {
+      if (pageCount <= 0) return;
+      const clamped = Math.max(0, Math.min(pageCount - 1, pageIdx));
+      userInteractedRef.current = true;
+      setCurrentPage(clamped);
+      if (viewMode === 'scroll') {
+        scrollViewRef.current?.scrollToPage(clamped);
+      }
+    },
+    [pageCount, viewMode]
+  );
 
   const goPrev = useCallback(() => {
-    if (!manifest) return;
-    if (viewMode === 'spread') {
-      if (coverOffset && currentPage <= 1) {
-        setCurrentPage(0);
-      } else {
-        setCurrentPage((p) => Math.max(0, p - 2));
-      }
-    } else {
-      setCurrentPage((p) => Math.max(0, p - 1));
-    }
-  }, [manifest, viewMode, coverOffset, currentPage]);
+    if (pageCount <= 0) return;
+    const next = computePrevPage(pageCount, currentPage, viewMode, coverOffset);
+    jumpToPage(next);
+  }, [pageCount, currentPage, viewMode, coverOffset, jumpToPage]);
 
   const goNext = useCallback(() => {
-    if (!manifest) return;
-    const max = manifest.pageCount - 1;
-    if (viewMode === 'spread') {
-      if (coverOffset && currentPage === 0) {
-        setCurrentPage(Math.min(max, 1));
-      } else {
-        setCurrentPage((p) => Math.min(max, p + 2));
-      }
-    } else {
-      setCurrentPage((p) => Math.min(max, p + 1));
-    }
-  }, [manifest, viewMode, coverOffset, currentPage]);
+    if (pageCount <= 0) return;
+    const next = computeNextPage(pageCount, currentPage, viewMode, coverOffset);
+    jumpToPage(next);
+  }, [pageCount, currentPage, viewMode, coverOffset, jumpToPage]);
 
   const toggleBookmark = useCallback(() => {
+    userInteractedRef.current = true;
     setBookmarks((prev) =>
       prev.includes(currentPage)
         ? prev.filter((p) => p !== currentPage)
         : [...prev, currentPage].sort((a, b) => a - b)
     );
   }, [currentPage]);
+
+  const removeBookmark = useCallback((pageIdx: number) => {
+    userInteractedRef.current = true;
+    setBookmarks((prev) => prev.filter((p) => p !== pageIdx));
+  }, []);
 
   useEffect(() => {
     const onFullscreenChange = () => {
@@ -410,13 +510,13 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
 
   const toggleFullscreen = useCallback(() => {
     if (!document.fullscreenElement) {
-      void containerRef.current?.requestFullscreen();
+      void containerRef.current?.requestFullscreen?.();
     } else {
-      void document.exitFullscreen();
+      void document.exitFullscreen?.();
     }
   }, []);
 
-  // Keyboard shortcuts
+  // Keyboard shortcuts (RTL-aware ArrowLeft/ArrowRight).
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -429,36 +529,88 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
       ) {
         return;
       }
-      if (e.key === 'ArrowRight' || e.key === ' ') {
+      if (e.key === 'Escape') {
+        if (showShortcuts) {
+          setShowShortcuts(false);
+        } else if (showBookmarks) {
+          setShowBookmarks(false);
+        } else if (showFilmstrip) {
+          setShowFilmstrip(false);
+        }
+        return;
+      }
+      if (showBookmarks || showShortcuts) return;
+
+      if (e.key === 'ArrowRight') {
         e.preventDefault();
-        goNext();
+        if (readingDirection === 'rtl') goPrev();
+        else goNext();
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
+        if (readingDirection === 'rtl') goNext();
+        else goPrev();
+      } else if (e.key === ' ') {
+        e.preventDefault();
+        if (e.shiftKey) goPrev();
+        else goNext();
+      } else if (e.key === 'PageDown') {
+        e.preventDefault();
+        goNext();
+      } else if (e.key === 'PageUp') {
+        e.preventDefault();
         goPrev();
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        jumpToPage(0);
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        jumpToPage(pageCount - 1);
       } else if (e.key === 'd' || e.key === 'D') {
-        setViewMode((m) => (m === 'spread' ? 'single' : 'spread'));
+        setViewMode(viewMode === 'spread' ? 'single' : 'spread');
+      } else if (e.key === 's' || e.key === 'S') {
+        setViewMode(viewMode === 'scroll' ? 'single' : 'scroll');
       } else if (e.key === 'c' || e.key === 'C') {
         setCoverOffset((v) => !v);
+      } else if (e.key === 'r' || e.key === 'R') {
+        toggleReadingDirection();
       } else if (e.key === 'f' || e.key === 'F') {
         toggleFullscreen();
       } else if (e.key === '+' || e.key === '=') {
-        setZoom((z) => Math.min(2.5, Number((z + 0.25).toFixed(2))));
+        setZoom((z) => clampZoom(z + 0.25));
       } else if (e.key === '-') {
-        setZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))));
+        setZoom((z) => clampZoom(z - 0.25));
       } else if (e.key === '0') {
         setZoom(1);
       } else if (e.key === 'b' || e.key === 'B') {
         toggleBookmark();
+      } else if (e.key === '?') {
+        e.preventDefault();
+        setShowShortcuts(true);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [goNext, goPrev, toggleFullscreen, toggleBookmark]);
+  }, [
+    goNext,
+    goPrev,
+    jumpToPage,
+    pageCount,
+    viewMode,
+    setViewMode,
+    setCoverOffset,
+    toggleReadingDirection,
+    readingDirection,
+    toggleFullscreen,
+    toggleBookmark,
+    showBookmarks,
+    showShortcuts,
+    showFilmstrip,
+  ]);
 
   if (loading) {
     return (
       <div className="flex h-dvh flex-col items-center justify-center bg-[#0b0d10] px-6 text-center text-zinc-300">
-        <p className="text-xs font-medium tracking-wider text-zinc-400 uppercase">
+        <p className="text-xs font-medium uppercase tracking-wider text-zinc-400">
           Opening your issue of:
         </p>
         {magazineName && (
@@ -490,10 +642,12 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
           {accessRestricted ? 'Borrow-Only on Internet Archive' : 'Unable to Stream This Issue'}
         </h2>
         <p className="mt-1.5 max-w-md text-sm text-zinc-400">
-          {error ?? 'This item may be borrow-only or does not have an IIIF manifest on Internet Archive.'}
+          {error ??
+            'This item may be borrow-only or does not have an IIIF manifest on Internet Archive.'}
         </p>
-        <div className="mt-6 flex items-center gap-3">
+        <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
           <button
+            type="button"
             onClick={() => onBack(issue?.series_id)}
             className="rounded-lg bg-zinc-800 px-4 py-2 text-sm text-zinc-200 hover:bg-zinc-700"
           >
@@ -501,6 +655,7 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
           </button>
           {!accessRestricted && (
             <button
+              type="button"
               onClick={() => setRetryKey((k) => k + 1)}
               className="flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-4 py-2 text-sm text-zinc-200 hover:bg-zinc-800"
             >
@@ -511,7 +666,7 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
           <a
             href={archiveDetailsUrl(identifier)}
             target="_blank"
-            rel="noreferrer"
+            rel="noopener noreferrer"
             className="flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2 text-sm font-semibold text-zinc-950 hover:bg-amber-400"
           >
             Open on Archive.org
@@ -522,14 +677,38 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
     );
   }
 
+  if (manifest.pageCount <= 0) {
+    return (
+      <div className="flex h-dvh flex-col items-center justify-center bg-[#0b0d10] px-6 text-center">
+        <AlertCircle className="h-10 w-10 text-amber-400" />
+        <h2 className="mt-4 text-lg font-semibold text-zinc-100">No Pages Available</h2>
+        <p className="mt-1.5 max-w-md text-sm text-zinc-400">
+          This Internet Archive item returned an empty page manifest.
+        </p>
+        <button
+          type="button"
+          onClick={() => onBack(issue?.series_id)}
+          className="mt-6 rounded-lg bg-zinc-800 px-4 py-2 text-sm text-zinc-200 hover:bg-zinc-700"
+        >
+          Go Back
+        </button>
+      </div>
+    );
+  }
+
   const isBookmarked = bookmarks.includes(currentPage);
   const canFullscreen = typeof document !== 'undefined' && document.fullscreenEnabled;
+  const prevDisabled = !canGoPrev(pageCount, currentPage, viewMode, coverOffset);
+  const nextDisabled = !canGoNext(pageCount, currentPage, viewMode, coverOffset);
 
   const getTouchDist = (t1: React.Touch, t2: React.Touch) =>
     Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
 
   const handleStageTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if ((e.target as Element).closest?.('button, a')) return;
     lastTouchTimeRef.current = Date.now();
+    const rect = stageRef.current?.getBoundingClientRect();
+
     if (e.touches.length === 2) {
       const t0 = e.touches[0];
       const t1 = e.touches[1];
@@ -539,6 +718,8 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
         ...touchStateRef.current,
         mode: 'pinch',
         moved: true,
+        rectWidth: rect?.width ?? 0,
+        rectHeight: rect?.height ?? 0,
         pinchStartDist: dist || 1,
         pinchStartZoom: zoom,
         liveZoom: zoom,
@@ -561,6 +742,8 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
         startPanY: pan.y,
         livePanX: pan.x,
         livePanY: pan.y,
+        rectWidth: rect?.width ?? 0,
+        rectHeight: rect?.height ?? 0,
         startTime: Date.now(),
         moved: false,
         pinchStartDist: 0,
@@ -572,13 +755,16 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
 
   const handleStageTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
     const state = touchStateRef.current;
+    if (state.mode === 'none') return;
+
     if (e.touches.length === 2 && state.mode === 'pinch') {
       const t0 = e.touches[0];
       const t1 = e.touches[1];
       if (!t0 || !t1) return;
       const dist = getTouchDist(t0, t1);
-      const nextZoom = Number(
-        Math.min(3, Math.max(1, state.pinchStartZoom * (dist / state.pinchStartDist))).toFixed(2)
+      const nextZoom = Math.min(
+        MAX_ZOOM,
+        Math.max(1, Number((state.pinchStartZoom * (dist / state.pinchStartDist)).toFixed(2)))
       );
       state.liveZoom = nextZoom;
       if (stageContentRef.current) {
@@ -599,10 +785,9 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
       state.lastX = t.clientX;
       state.lastY = t.clientY;
 
-      if (state.mode === 'pan' && zoom > 1.05) {
-        const rect = stageRef.current?.getBoundingClientRect();
-        const maxPanX = rect ? (rect.width * (zoom - 1)) / 2 : 600;
-        const maxPanY = rect ? (rect.height * (zoom - 1)) / 2 : 600;
+      if (state.mode === 'pan' && state.liveZoom > 1.05) {
+        const maxPanX = state.rectWidth > 0 ? (state.rectWidth * (state.liveZoom - 1)) / 2 : 600;
+        const maxPanY = state.rectHeight > 0 ? (state.rectHeight * (state.liveZoom - 1)) / 2 : 600;
         const nextPanX = Math.max(-maxPanX, Math.min(maxPanX, state.startPanX + dx));
         const nextPanY = Math.max(-maxPanY, Math.min(maxPanY, state.startPanY + dy));
         state.livePanX = nextPanX;
@@ -618,11 +803,26 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
   const handleStageTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
     lastTouchTimeRef.current = Date.now();
     const state = touchStateRef.current;
+    if (state.mode === 'none') return;
     if (stageContentRef.current) {
       stageContentRef.current.style.transition = '';
     }
 
     if (state.mode === 'pinch') {
+      // Smooth 2-finger -> 1-finger transition into pan without bogus tap/swipe.
+      if (e.touches.length === 1 && e.touches[0]) {
+        const rem = e.touches[0];
+        setZoom(state.liveZoom);
+        state.mode = state.liveZoom > 1.05 ? 'pan' : 'none';
+        state.startX = rem.clientX;
+        state.startY = rem.clientY;
+        state.lastX = rem.clientX;
+        state.lastY = rem.clientY;
+        state.startPanX = state.livePanX;
+        state.startPanY = state.livePanY;
+        state.moved = true;
+        return;
+      }
       if (e.touches.length < 2) {
         setZoom(state.liveZoom);
         state.mode = 'none';
@@ -640,19 +840,29 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
     const dy = state.lastY - state.startY;
     const elapsed = Date.now() - state.startTime;
 
-    if (state.mode === 'swipe' && zoom <= 1.05 && Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.2) {
-      if (dx < 0) goNext();
-      else goPrev();
+    if (
+      state.mode === 'swipe' &&
+      zoom <= 1.05 &&
+      Math.abs(dx) > 50 &&
+      Math.abs(dx) > Math.abs(dy) * 1.2
+    ) {
+      if (dx < 0) {
+        if (readingDirection === 'rtl') goPrev();
+        else goNext();
+      } else {
+        if (readingDirection === 'rtl') goNext();
+        else goPrev();
+      }
       state.mode = 'none';
       return;
     }
 
-    // Tap / Double-tap
     if (!state.moved && elapsed < 300) {
       const now = Date.now();
       const prevTap = lastTapRef.current;
       const tapX = state.startX;
       const tapY = state.startY;
+      const rect = stageRef.current?.getBoundingClientRect();
 
       if (prevTap && now - prevTap.time < 300 && Math.hypot(tapX - prevTap.x, tapY - prevTap.y) < 40) {
         if (singleTapTimerRef.current) {
@@ -660,12 +870,27 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
           singleTapTimerRef.current = null;
         }
         lastTapRef.current = null;
-        setZoom((z) => (z > 1.05 ? 1 : 2));
-        setPan({ x: 0, y: 0 });
+        if (zoom > 1.05) {
+          setZoom(1);
+          setPan({ x: 0, y: 0 });
+        } else {
+          // Zoom toward the tapped coordinates.
+          const nextZoom = 2;
+          setZoom(nextZoom);
+          if (rect) {
+            const offsetX = rect.left + rect.width / 2 - tapX;
+            const offsetY = rect.top + rect.height / 2 - tapY;
+            const maxX = (rect.width * (nextZoom - 1)) / 2;
+            const maxY = (rect.height * (nextZoom - 1)) / 2;
+            setPan({
+              x: Math.max(-maxX, Math.min(maxX, offsetX)),
+              y: Math.max(-maxY, Math.min(maxY, offsetY)),
+            });
+          }
+        }
       } else {
         lastTapRef.current = { time: now, x: tapX, y: tapY };
         if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
-        const rect = stageRef.current?.getBoundingClientRect();
         singleTapTimerRef.current = setTimeout(() => {
           singleTapTimerRef.current = null;
           if (zoom > 1.05 || !rect) {
@@ -674,9 +899,11 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
           }
           const relX = (tapX - rect.left) / Math.max(1, rect.width);
           if (relX < 0.25) {
-            goPrev();
+            if (readingDirection === 'rtl') goNext();
+            else goPrev();
           } else if (relX > 0.75) {
-            goNext();
+            if (readingDirection === 'rtl') goPrev();
+            else goNext();
           } else {
             setChromeVisible((v) => !v);
           }
@@ -687,229 +914,110 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
     state.mode = 'none';
   };
 
+  // Desktop mouse drag-to-pan when zoomed.
+  const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType !== 'mouse' || e.button !== 0 || zoom <= 1.05) return;
+    if ((e.target as Element).closest?.('button, a')) return;
+    const rect = stageRef.current?.getBoundingClientRect();
+    dragPanRef.current = {
+      active: true,
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      startPanX: pan.x,
+      startPanY: pan.y,
+      maxPanX: rect ? (rect.width * (zoom - 1)) / 2 : 600,
+      maxPanY: rect ? (rect.height * (zoom - 1)) / 2 : 600,
+      moved: false,
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const handleStagePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragPanRef.current;
+    if (!drag || !drag.active || e.pointerId !== drag.pointerId) return;
+    const dx = e.clientX - drag.startX;
+    const dy = e.clientY - drag.startY;
+    if (Math.hypot(dx, dy) >= 4) drag.moved = true;
+    const nextX = Math.max(-drag.maxPanX, Math.min(drag.maxPanX, drag.startPanX + dx));
+    const nextY = Math.max(-drag.maxPanY, Math.min(drag.maxPanY, drag.startPanY + dy));
+    setPan({ x: nextX, y: nextY });
+  };
+
+  const handleStagePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragPanRef.current;
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    dragPanRef.current = null;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    if (!drag.moved) {
+      setChromeVisible((v) => !v);
+    }
+  };
+
+  const handleStageWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (!e.ctrlKey && zoom <= 1.05) return;
+    e.preventDefault();
+    const delta = e.deltaY < 0 ? 0.2 : -0.2;
+    setZoom((z) => clampZoom(z + delta));
+  };
+
+  const loadingText =
+    viewMode === 'spread' && visiblePages.length > 1 ? 'Loading spread...' : 'Loading page...';
+
   return (
     <div
       ref={containerRef}
       className="flex h-dvh flex-col overflow-hidden overscroll-none select-none bg-[#0a0c0f] text-zinc-100"
     >
-      {/* Reader Top Bar */}
       {chromeVisible && (
-        <header className="safe-top safe-x flex shrink-0 items-center justify-between gap-2 border-b border-zinc-800/80 bg-[#111318] px-3 py-2 sm:gap-3 sm:px-4 sm:py-2.5">
-          <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
-            <button
-              onClick={() => onBack(issue?.series_id)}
-              className="flex h-9 w-9 shrink-0 items-center justify-center gap-1.5 rounded-lg text-xs font-medium text-zinc-300 hover:bg-zinc-800 hover:text-white sm:h-10 sm:w-auto sm:px-2.5"
-            >
-              <ArrowLeft className="h-4 w-4" />
-              <span className="hidden sm:inline">Shelf</span>
-            </button>
-            <div className="min-w-0">
-              <div className="truncate text-sm font-medium text-zinc-100">
-                {issue?.title ?? manifest.title}
-              </div>
-              <div className="font-mono-code text-[11px] text-zinc-500">
-                Page {(scrubPage ?? currentPage) + 1} of {manifest.pageCount}
-              </div>
-            </div>
-          </div>
-
-          {/* Controls */}
-          <div className="flex shrink-0 flex-nowrap items-center gap-1 sm:gap-1.5">
-            {zoom > 1.05 && (
-              <button
-                onClick={() => {
-                  setZoom(1);
-                  setPan({ x: 0, y: 0 });
-                }}
-                title="Reset zoom"
-                className="flex h-9 items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2 font-mono-code text-xs text-amber-300 sm:hidden"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                {Math.round(zoom * 100)}%
-              </button>
-            )}
-
-            {/* Mobile View Mode Cycle */}
-            <button
-              onClick={() =>
-                setViewMode((m) => (m === 'single' ? 'scroll' : m === 'scroll' ? 'spread' : 'single'))
-              }
-              title={`View mode: ${viewMode} (tap to switch)`}
-              className="flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900 text-amber-300 sm:hidden"
-            >
-              {viewMode === 'spread' ? (
-                <Columns2 className="h-4 w-4" />
-              ) : viewMode === 'scroll' ? (
-                <Rows3 className="h-4 w-4" />
-              ) : (
-                <FileText className="h-4 w-4" />
-              )}
-            </button>
-
-            {/* Desktop/Tablet View Mode */}
-            <div className="hidden sm:flex items-center rounded-lg border border-zinc-800 bg-zinc-900 p-0.5 text-xs">
-              <button
-                onClick={() => setViewMode('spread')}
-                title="Two-page spread (D)"
-                className={`flex min-h-9 items-center gap-1 rounded-md px-2.5 py-1.5 ${
-                  viewMode === 'spread' ? 'bg-zinc-800 text-amber-300' : 'text-zinc-400 hover:text-zinc-200'
-                }`}
-              >
-                <Columns2 className="h-3.5 w-3.5" />
-                <span className="hidden md:inline">Spread</span>
-              </button>
-              <button
-                onClick={() => setViewMode('single')}
-                title="Single page (D)"
-                className={`flex min-h-9 items-center gap-1 rounded-md px-2.5 py-1.5 ${
-                  viewMode === 'single' ? 'bg-zinc-800 text-amber-300' : 'text-zinc-400 hover:text-zinc-200'
-                }`}
-              >
-                <FileText className="h-3.5 w-3.5" />
-                <span className="hidden md:inline">Single</span>
-              </button>
-              <button
-                onClick={() => setViewMode('scroll')}
-                title="Vertical scroll"
-                className={`flex min-h-9 items-center gap-1 rounded-md px-2.5 py-1.5 ${
-                  viewMode === 'scroll' ? 'bg-zinc-800 text-amber-300' : 'text-zinc-400 hover:text-zinc-200'
-                }`}
-              >
-                <Rows3 className="h-3.5 w-3.5" />
-                <span className="hidden md:inline">Scroll</span>
-              </button>
-            </div>
-
-            {viewMode === 'spread' && (
-              <button
-                onClick={() => setCoverOffset((v) => !v)}
-                title="Cover page solo offset (C)"
-                className={`flex h-9 w-9 items-center justify-center gap-1 rounded-lg border text-xs sm:h-10 sm:w-auto sm:px-2.5 ${
-                  coverOffset
-                    ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
-                    : 'border-zinc-800 bg-zinc-900 text-zinc-400'
-                }`}
-              >
-                <BookOpen className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
-                <span className="hidden lg:inline">Cover Solo</span>
-              </button>
-            )}
-
-            {/* Zoom */}
-            <div className="hidden sm:flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 px-1.5 py-1 text-xs">
-              <button
-                onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))}
-                className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white"
-                title="Zoom out (-)"
-              >
-                <ZoomOut className="h-3.5 w-3.5" />
-              </button>
-              <span className="w-11 text-center font-mono-code text-[11px] text-zinc-300">
-                {Math.round(zoom * 100)}%
-              </span>
-              <button
-                onClick={() => setZoom((z) => Math.min(2.5, Number((z + 0.25).toFixed(2))))}
-                className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white"
-                title="Zoom in (+)"
-              >
-                <ZoomIn className="h-3.5 w-3.5" />
-              </button>
-              {zoom !== 1 && (
-                <button
-                  onClick={() => setZoom(1)}
-                  className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white"
-                  title="Reset zoom (0)"
-                >
-                  <RotateCcw className="h-3 w-3" />
-                </button>
-              )}
-            </div>
-
-            <button
-              onClick={toggleBookmark}
-              title="Bookmark page (B)"
-              className={`flex h-9 w-9 items-center justify-center rounded-lg border sm:h-10 sm:w-10 ${
-                isBookmarked
-                  ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
-                  : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-white'
-              }`}
-            >
-              <Bookmark className="h-4 w-4" />
-            </button>
-
-            <button
-              onClick={() => setShowFilmstrip((v) => !v)}
-              title="Toggle thumbnail strip"
-              className={`flex h-9 w-9 items-center justify-center rounded-lg border sm:h-10 sm:w-10 ${
-                showFilmstrip
-                  ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
-                  : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-white'
-              }`}
-            >
-              <Film className="h-4 w-4" />
-            </button>
-
-            <a
-              href={archiveDetailsUrl(identifier)}
-              target="_blank"
-              rel="noreferrer"
-              title="Open on Archive.org"
-              aria-label="Open on Archive.org"
-              className="flex h-9 items-center justify-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 text-xs text-zinc-400 hover:border-zinc-700 hover:text-amber-300 sm:h-10"
-            >
-              <ExternalLink className="h-4 w-4" />
-              <span className="hidden xl:inline">Archive.org</span>
-            </a>
-
-            {canFullscreen && (
-              <button
-                onClick={toggleFullscreen}
-                title="Toggle fullscreen (F)"
-                className="hidden sm:flex h-10 w-10 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-white"
-              >
-                {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
-              </button>
-            )}
-          </div>
-        </header>
+        <ReaderToolbar
+          identifier={identifier}
+          title={issue?.title ?? manifest.title}
+          currentPage={scrubPage ?? currentPage}
+          pageCount={pageCount}
+          viewMode={viewMode}
+          onViewModeChange={setViewMode}
+          coverOffset={coverOffset}
+          onToggleCoverOffset={() => setCoverOffset((v) => !v)}
+          readingDirection={readingDirection}
+          onToggleReadingDirection={toggleReadingDirection}
+          zoom={zoom}
+          onZoomChange={(z) => setZoom(clampZoom(z))}
+          onResetZoom={() => {
+            setZoom(1);
+            setPan({ x: 0, y: 0 });
+          }}
+          isBookmarked={isBookmarked}
+          bookmarkCount={bookmarks.length}
+          onToggleBookmark={toggleBookmark}
+          onOpenBookmarks={() => setShowBookmarks(true)}
+          showFilmstrip={showFilmstrip}
+          onToggleFilmstrip={() => setShowFilmstrip((v) => !v)}
+          canFullscreen={canFullscreen}
+          isFullscreen={isFullscreen}
+          onToggleFullscreen={toggleFullscreen}
+          onOpenShortcuts={() => setShowShortcuts(true)}
+          onJumpToPage={jumpToPage}
+          onBack={() => onBack(issue?.series_id)}
+        />
       )}
 
-      {/* Main Reader Viewport */}
       {viewMode === 'scroll' ? (
-        <div
-          className="flex-1 overflow-y-auto px-3 py-4 sm:px-4 sm:py-6"
-          onClick={() => {
-            if (Date.now() - lastTouchTimeRef.current > 500) {
-              setChromeVisible((v) => !v);
-            }
+        <ReaderScrollView
+          ref={scrollViewRef}
+          identifier={identifier}
+          manifest={manifest}
+          zoom={zoom}
+          requestedWidth={requestedWidth}
+          initialPage={currentPage}
+          onActivePageChange={(idx) => {
+            userInteractedRef.current = true;
+            setCurrentPage(idx);
           }}
-        >
-          <div className="mx-auto flex max-w-4xl flex-col items-center gap-4">
-            {manifest.pages.map((p) => (
-              <div
-                key={p.index}
-                className="w-full text-center"
-                style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 900px' }}
-              >
-                <img
-                  src={`/api/reader/${encodeURIComponent(identifier)}/page/${p.index}?w=${requestedWidth}`}
-                  alt={p.label}
-                  loading="lazy"
-                  decoding="async"
-                  style={{
-                    width: `${Math.min(100, zoom * 100)}%`,
-                    aspectRatio:
-                      p.width > 0 && p.height > 0 ? `${p.width} / ${p.height}` : '3 / 4',
-                  }}
-                  className="mx-auto rounded bg-zinc-900 shadow-2xl"
-                />
-                <div className="mt-1 font-mono-code text-[11px] text-zinc-500">
-                  Page {p.index + 1}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
+          onToggleChrome={() => setChromeVisible((v) => !v)}
+        />
       ) : (
         <div
           ref={stageRef}
@@ -917,36 +1025,48 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
           onTouchMove={handleStageTouchMove}
           onTouchEnd={handleStageTouchEnd}
           onTouchCancel={handleStageTouchEnd}
+          onPointerDown={handleStagePointerDown}
+          onPointerMove={handleStagePointerMove}
+          onPointerUp={handleStagePointerUp}
+          onPointerCancel={handleStagePointerUp}
+          onWheel={handleStageWheel}
           onClick={(e) => {
             if (Date.now() - lastTouchTimeRef.current < 500) return;
+            if (zoom > 1.05) return;
             if (e.target === e.currentTarget) {
               setChromeVisible((v) => !v);
             }
           }}
-          className="relative flex flex-1 touch-none items-center justify-center overflow-hidden p-2 sm:p-4"
+          className={`relative flex flex-1 touch-none items-center justify-center overflow-hidden p-2 sm:p-4 ${
+            zoom > 1.05 ? 'cursor-grab active:cursor-grabbing' : ''
+          }`}
         >
-          {/* Click zones for prev / next when not zoomed (desktop mouse) */}
+          {/* Click zones for prev / next when not zoomed (desktop mouse, RTL-aware) */}
           {zoom <= 1.05 && (
             <>
               <button
+                type="button"
                 onClick={(e) => {
                   e.stopPropagation();
                   if (Date.now() - lastTouchTimeRef.current < 500) return;
-                  goPrev();
+                  if (readingDirection === 'rtl') goNext();
+                  else goPrev();
                 }}
-                disabled={currentPage === 0}
-                aria-label="Previous page"
-                className="hidden sm:block absolute inset-y-0 left-0 z-10 w-1/5 cursor-w-resize opacity-0"
+                disabled={readingDirection === 'rtl' ? nextDisabled : prevDisabled}
+                aria-label={readingDirection === 'rtl' ? 'Next page' : 'Previous page'}
+                className="absolute inset-y-0 left-0 z-10 hidden w-1/5 cursor-w-resize opacity-0 sm:block"
               />
               <button
+                type="button"
                 onClick={(e) => {
                   e.stopPropagation();
                   if (Date.now() - lastTouchTimeRef.current < 500) return;
-                  goNext();
+                  if (readingDirection === 'rtl') goPrev();
+                  else goNext();
                 }}
-                disabled={currentPage >= manifest.pageCount - 1}
-                aria-label="Next page"
-                className="hidden sm:block absolute inset-y-0 right-0 z-10 w-1/5 cursor-e-resize opacity-0"
+                disabled={readingDirection === 'rtl' ? prevDisabled : nextDisabled}
+                aria-label={readingDirection === 'rtl' ? 'Previous page' : 'Next page'}
+                className="absolute inset-y-0 right-0 z-10 hidden w-1/5 cursor-e-resize opacity-0 sm:block"
               />
             </>
           )}
@@ -964,11 +1084,15 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
               <div className="flex flex-col items-center gap-3 text-center text-zinc-400">
                 <Loader2 className="h-6 w-6 animate-spin text-amber-400" />
                 <span className="text-xs">
-                  Loading {visiblePages.length > 1 ? `pages ${(visiblePages[0] ?? 0) + 1}–${(visiblePages[visiblePages.length - 1] ?? 0) + 1}` : `page ${(visiblePages[0] ?? currentPage) + 1}`}...
+                  Loading{' '}
+                  {orderedVisiblePages.length > 1
+                    ? `pages ${(orderedVisiblePages[0] ?? 0) + 1}–${(orderedVisiblePages[orderedVisiblePages.length - 1] ?? 0) + 1}`
+                    : `page ${(orderedVisiblePages[0] ?? currentPage) + 1}`}
+                  ...
                 </span>
               </div>
             ) : (
-              displayedSpread.pages.map((pageIdx) => {
+              getDisplayOrderedPages(displayedSpread.pages, readingDirection).map((pageIdx) => {
                 const pageMeta = manifest.pages[pageIdx];
                 const retryNonce = pageRetryNonce[pageIdx] ?? 0;
                 const pageKey = `${identifier}:${pageIdx}:${displayedSpread.width}:${retryNonce}`;
@@ -1003,7 +1127,9 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
                     </div>
                   );
                 }
-                const pageUrl = `/api/reader/${encodeURIComponent(identifier)}/page/${pageIdx}?w=${displayedSpread.width}${retryNonce > 0 ? `&r=${retryNonce}` : ''}`;
+                const pageUrl = `/api/reader/${encodeURIComponent(identifier)}/page/${pageIdx}?w=${displayedSpread.width}${
+                  retryNonce > 0 ? `&r=${retryNonce}` : ''
+                }`;
                 return (
                   <img
                     key={pageKey}
@@ -1017,7 +1143,7 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
                       setFailedPages((prev) => ({ ...prev, [pageKey]: true }));
                     }}
                     onClick={() => {
-                      if (Date.now() - lastTouchTimeRef.current < 500) return;
+                      if (Date.now() - lastTouchTimeRef.current < 500 || zoom > 1.05) return;
                       setChromeVisible((v) => !v);
                     }}
                     className="max-h-full w-auto max-w-full rounded-sm bg-zinc-900 object-contain shadow-2xl shadow-black/80"
@@ -1030,47 +1156,28 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
           {displayedSpread && spreadLoading && (
             <div className="pointer-events-none absolute right-4 top-4 z-20 flex items-center gap-1.5 rounded-full border border-zinc-700/80 bg-zinc-900/90 px-2.5 py-1 text-[11px] text-zinc-300 shadow-lg backdrop-blur-xs">
               <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-400" />
-              <span>Loading spread...</span>
+              <span>{loadingText}</span>
             </div>
           )}
         </div>
       )}
 
-      {/* Filmstrip Thumbnail Scrubber */}
       {chromeVisible && showFilmstrip && (
-        <div className="safe-x flex shrink-0 gap-2 overflow-x-auto border-t border-zinc-800 bg-[#111318] px-4 py-2.5">
-          {manifest.pages.map((p) => {
-            const active = visiblePages.includes(p.index) || currentPage === p.index;
-            return (
-              <button
-                key={p.index}
-                onClick={() => setCurrentPage(p.index)}
-                className={`shrink-0 rounded-md p-0.5 transition ${
-                  active ? 'ring-2 ring-amber-400' : 'opacity-65 hover:opacity-100'
-                }`}
-              >
-                <img
-                  src={`/api/reader/${encodeURIComponent(identifier)}/page/${p.index}?w=180`}
-                  alt={`Thumb ${p.index + 1}`}
-                  loading="lazy"
-                  decoding="async"
-                  className="h-20 w-14 rounded-xs bg-zinc-900 object-cover"
-                />
-                <div className="mt-0.5 text-center font-mono-code text-[10px] text-zinc-400">
-                  {p.index + 1}
-                </div>
-              </button>
-            );
-          })}
-        </div>
+        <ReaderFilmstrip
+          identifier={identifier}
+          manifest={manifest}
+          visiblePages={visiblePages}
+          currentPage={currentPage}
+          onSelectPage={jumpToPage}
+        />
       )}
 
-      {/* Bottom Scrubber Bar */}
       {chromeVisible && (
-        <footer className="safe-bottom safe-x flex shrink-0 items-center gap-3 border-t border-zinc-800/80 bg-[#111318] px-3 py-2 sm:gap-4 sm:px-4 sm:py-2.5">
+        <footer className="safe-pb-2 safe-px-3 sm:safe-px-4 flex shrink-0 items-center gap-3 border-t border-zinc-800/80 bg-[#111318] pt-2 sm:gap-4 sm:pt-2.5">
           <button
+            type="button"
             onClick={goPrev}
-            disabled={currentPage === 0}
+            disabled={prevDisabled}
             className="min-h-10 rounded-md border border-zinc-800 bg-zinc-900 px-3.5 py-2 text-xs font-medium text-zinc-300 hover:bg-zinc-800 disabled:opacity-40"
           >
             Prev
@@ -1079,57 +1186,48 @@ export function ReaderPage({ identifier, magazineName, onBack }: ReaderPageProps
           <input
             type="range"
             aria-label="Page scrubber"
-            aria-valuetext={`Page ${(scrubPage ?? currentPage) + 1} of ${manifest.pageCount}`}
+            aria-valuetext={`Page ${(scrubPage ?? currentPage) + 1} of ${pageCount}`}
             min={0}
-            max={Math.max(0, manifest.pageCount - 1)}
+            max={Math.max(0, pageCount - 1)}
             value={scrubPage ?? currentPage}
             onPointerDown={() => {
               isScrubbingRef.current = true;
+              scrubValueRef.current = currentPage;
             }}
             onChange={(e) => {
               const next = Number(e.target.value);
               if (isScrubbingRef.current) {
+                scrubValueRef.current = next;
                 setScrubPage(next);
               } else {
-                setCurrentPage(next);
-              }
-            }}
-            onPointerUp={() => {
-              if (isScrubbingRef.current) {
-                isScrubbingRef.current = false;
-                if (scrubPage !== null) {
-                  setCurrentPage(scrubPage);
-                  setScrubPage(null);
-                }
+                jumpToPage(next);
               }
             }}
             className="h-2 flex-1 cursor-pointer accent-amber-500"
           />
 
           <button
+            type="button"
             onClick={goNext}
-            disabled={currentPage >= manifest.pageCount - 1}
+            disabled={nextDisabled}
             className="min-h-10 rounded-md border border-zinc-800 bg-zinc-900 px-3.5 py-2 text-xs font-medium text-zinc-300 hover:bg-zinc-800 disabled:opacity-40"
           >
             Next
           </button>
-
-          {bookmarks.length > 0 && (
-            <div className="hidden md:flex items-center gap-1 text-xs text-zinc-400">
-              <Bookmark className="h-3 w-3 text-amber-400" />
-              {bookmarks.slice(0, 5).map((b) => (
-                <button
-                  key={b}
-                  onClick={() => setCurrentPage(b)}
-                  className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono-code text-[10px] text-amber-300 hover:bg-zinc-700"
-                >
-                  p.{b + 1}
-                </button>
-              ))}
-            </div>
-          )}
         </footer>
       )}
+
+      <ReaderBookmarksDrawer
+        open={showBookmarks}
+        onClose={() => setShowBookmarks(false)}
+        bookmarks={bookmarks}
+        currentPage={currentPage}
+        pageCount={pageCount}
+        onJumpToPage={jumpToPage}
+        onRemoveBookmark={removeBookmark}
+      />
+
+      <ShortcutHelpModal open={showShortcuts} onClose={() => setShowShortcuts(false)} />
     </div>
   );
 }
