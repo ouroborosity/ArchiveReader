@@ -769,7 +769,7 @@ export function SettingsModal({
                   type="url"
                   value={reportEndpointInput}
                   onChange={(e) => setReportEndpointInput(e.target.value)}
-                  placeholder="https://archivereader-catalog-reports.<subdomain>.workers.dev/report"
+                  placeholder="https://archivereader-catalog-reports.ouroborosity.workers.dev/report"
                   aria-label="Sorting report endpoint URL"
                   className="min-w-0 flex-1 rounded-lg border border-zinc-800 bg-zinc-950/70 px-3 py-1.5 font-mono-code text-xs text-zinc-100 placeholder-zinc-600 focus:border-amber-500/50 focus:outline-none"
                 />

@@ -9,13 +9,20 @@ use std::time::Duration;
 
 pub const SETTING_SORTING_REPORT_ENDPOINT: &str = "sorting_report_endpoint";
 
-/// Optional build-time default endpoint (e.g. Cloudflare Worker URL).
-/// Set via `ARCHIVEREADER_REPORT_ENDPOINT` when compiling releases, or override
+#[cfg(not(test))]
+const DEFAULT_REPORT_ENDPOINT: &str =
+    "https://archivereader-catalog-reports.ouroborosity.workers.dev/report";
+
+#[cfg(test)]
+const DEFAULT_REPORT_ENDPOINT: &str = "";
+
+/// Default endpoint for automatic catalog sorting reports.
+/// Override at build time via `ARCHIVEREADER_REPORT_ENDPOINT` or at runtime
 /// in Settings -> Catalog.
 pub const COMPILE_TIME_DEFAULT_REPORT_ENDPOINT: &str =
     match option_env!("ARCHIVEREADER_REPORT_ENDPOINT") {
         Some(v) => v,
-        None => "",
+        None => DEFAULT_REPORT_ENDPOINT,
     };
 
 #[derive(Debug, Clone, Serialize)]
