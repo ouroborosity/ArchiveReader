@@ -235,7 +235,18 @@ fn collection_default_tag(col: &str) -> Option<&'static str> {
 /// remain strong alongside them.
 fn collection_categories(col_lower: &str) -> (f64, &'static [&'static str]) {
     match col_lower {
-        "computermagazines" | "folkscanomy_computer" | "retrocomputing" => (
+        "computermagazines"
+        | "computermagazinesmisc"
+        | "commodoremagazines"
+        | "applemagazines"
+        | "computermagazinesfrench"
+        | "computernewsletters"
+        | "computernewsletters-misc"
+        | "apple-newsletters"
+        | "atari-newsletters"
+        | "ti-99-newsletters"
+        | "folkscanomy_computer"
+        | "retrocomputing" => (
             10.0,
             &[
                 "Computers & Tech",
@@ -243,21 +254,67 @@ fn collection_categories(col_lower: &str) -> (f64, &'static [&'static str]) {
                 "Computers & Software",
             ],
         ),
-        "gamemagazines" | "videogamemagazines" | "videogames" => {
-            (10.0, &["Video Games", "Gaming & Tech"])
+        "gamemagazines"
+        | "videogamemagazines"
+        | "videogamemagazinesmisc"
+        | "chinesegamemagazines"
+        | "videogames"
+        | "diplomacyzines" => (10.0, &["Video Games", "Gaming & Tech"]),
+        "sciencemagazines" | "sciencemagazines_misc" | "folkscanomy_science" => {
+            (10.0, &["Science & Mechanics", "Science & Academic"])
         }
-        "folkscanomy_science" => (10.0, &["Science & Nature", "Science & Academic"]),
-        "folkscanomy_electronics" => (10.0, &["Electronics & Radio", "Electronics & Audio"]),
-        "cinemamagazines" | "cinemamagazinesmisc" => (10.0, &["Movies & TV"]),
-        "artmagazines" => (10.0, &["Art & Design", "Art & Comics", "Arts & Culture"]),
-        "politicalmagazines" | "politicalmagazinesmisc" => {
-            (10.0, &["News & Politics", "Politics & Activism"])
+        "electronicsmagazines"
+        | "radiomagazines"
+        | "radiomagazinesmisc"
+        | "folkscanomy_electronics" => (10.0, &["Electronics & Radio", "Electronics & Audio"]),
+        "cinemamagazines" | "cinemamagazinesmisc" | "videomagazines" => (10.0, &["Movies & TV"]),
+        "musicmagazines" | "musicmagazinesmisc" | "misczinespunk" => {
+            (10.0, &["Music & Audio", "Music & Punk"])
+        }
+        "artmagazines"
+        | "artmagazines_misc"
+        | "fashionmagazines"
+        | "usmodernist"
+        | "buildingtechnologyheritagelibrary" => {
+            (10.0, &["Art & Design", "Art & Comics", "Arts & Culture"])
+        }
+        "transportationmagazines" | "transportationmagazinesmisc" => {
+            (10.0, &["Cars & Aviation", "Automotive & Parts"])
+        }
+        "sportsmagazines"
+        | "sportsmagazines_misc"
+        | "prosportsmediaguides"
+        | "wrestlingmagazinesmisc" => (10.0, &["Sports & Outdoors"]),
+        "historymagazines"
+        | "historymagazinesmisc"
+        | "writingmagazines"
+        | "writingmagazinesmisc"
+        | "regional_culture_magazines" => (8.0, &["History & Literature", "Personal & Literary"]),
+        "humor_magazines" | "humormagazines_misc" => (8.0, &["Humor & Satire"]),
+        "kidmagazines" | "kidmagazinesmisc" => (10.0, &["Kids & Youth"]),
+        "faithmagazines" => (10.0, &["Faith & Religion"]),
+        "politicalmagazines"
+        | "politicalmagazinesmisc"
+        | "misczinesanarchism"
+        | "zines_various_anarchism" => (10.0, &["News & Politics", "Politics & Activism"]),
+        "businessmagazines" | "businessmagazines_misc" => {
+            (8.0, &["News & Politics", "Business & Trade"])
         }
         "newsmagazines" => (6.0, &["News & Politics"]),
-        "lifestylemagazines" | "lifestylemagazines_misc" | "travelmagazines" => {
-            (6.0, &["Lifestyle & Hobbies"])
-        }
-        "manga_library" => (10.0, &["Manga & International"]),
+        "lifestylemagazines"
+        | "lifestylemagazines_misc"
+        | "travelmagazines"
+        | "travelmagazinesmisc"
+        | "hobbymagazines"
+        | "mischobbymagazines"
+        | "healthandfitnessmagazines" => (6.0, &["Lifestyle & Hobbies", "Clubs & Hobbies"]),
+        "dutchcomicbooks" => (10.0, &["International"]),
+        "animemangamagazines" | "miscanimemangamagazines" => (10.0, &["Anime Magazines"]),
+        "manga_dojinshi" => (10.0, &["Doujinshi & Indie"]),
+        "pulp_misc_sf" | "sfmagazines" => (10.0, &["Science Fiction"]),
+        "pulp_misc_mystery" => (10.0, &["Mystery & Detective"]),
+        "pulp_misc_western" => (10.0, &["Western"]),
+        "pulp_misc_horror" => (10.0, &["Horror & Supernatural"]),
         _ => (0.0, &[]),
     }
 }
@@ -418,29 +475,85 @@ fn collection_weight(col_lower: &str) -> f64 {
         // Curated genre-specific IA magazine collections are strong, reliable signals
         // and should outweigh noisy umbrella uploads like `zines_inbox` or `newsletters`.
         "cinemamagazines"
+        | "videomagazines"
         | "gamemagazines"
         | "videogamemagazines"
+        | "videogamemagazinesmisc"
+        | "chinesegamemagazines"
+        | "computermagazinesmisc"
+        | "commodoremagazines"
+        | "applemagazines"
+        | "computermagazinesfrench"
+        | "sciencemagazines"
+        | "sciencemagazines_misc"
+        | "electronicsmagazines"
+        | "radiomagazines"
+        | "radiomagazinesmisc"
+        | "musicmagazines"
+        | "musicmagazinesmisc"
+        | "sportsmagazines"
+        | "sportsmagazines_misc"
+        | "prosportsmediaguides"
+        | "wrestlingmagazinesmisc"
+        | "transportationmagazines"
+        | "transportationmagazinesmisc"
+        | "businessmagazines"
+        | "businessmagazines_misc"
         | "politicalmagazines"
         | "politicalmagazinesmisc"
         | "faithmagazines"
         | "lifestylemagazines"
         | "lifestylemagazines_misc"
+        | "hobbymagazines"
+        | "mischobbymagazines"
+        | "healthandfitnessmagazines"
         | "writingmagazines"
         | "writingmagazinesmisc"
-        | "humor_magazines"
+        | "historymagazines"
+        | "historymagazinesmisc"
+        | "regional_culture_magazines"
         | "kidmagazines"
+        | "kidmagazinesmisc"
         | "travelmagazines"
-        | "artmagazines" => 11.0,
+        | "travelmagazinesmisc"
+        | "artmagazines"
+        | "artmagazines_misc"
+        | "fashionmagazines" => 11.0,
+        // Moderate weight so comic-satire titles (Cracked, MAD) can still win `comics` via title rules.
+        "humor_magazines" | "humormagazines_misc" => 4.0,
+        "sfmagazines" => 6.0,
         "manga_novels" => 14.0,
+        "manga_library"
+        | "manga_unsorted"
+        | "manga_dojinshi"
+        | "animemangamagazines"
+        | "miscanimemangamagazines" => 11.0,
         "pulpmagazinearchive"
         | "pulps"
+        | "pulp_misc_sf"
+        | "pulp_misc_mystery"
+        | "pulp_misc_western"
+        | "pulp_misc_horror"
         | "comics"
         | "comics_inbox"
+        | "webcomicuniverse"
+        | "dutchcomicbooks"
+        | "comic_fanzines"
         | "zines"
         | "fanzines"
         | "underground_press"
+        | "misczinesanarchism"
+        | "zines_various_anarchism"
+        | "misczinespunk"
+        | "diplomacyzines"
         | "newsletters"
         | "newsletters_inbox"
+        | "computernewsletters"
+        | "computernewsletters-misc"
+        | "apple-newsletters"
+        | "atari-newsletters"
+        | "ti-99-newsletters"
+        | "ufonewsletters"
         | "catalogs"
         | "trade_catalogs"
         | "mail_order_catalogs"

@@ -112,7 +112,9 @@ pub async fn catalog_packs_list(
                 .iter()
                 .map(|p| (p.id.clone(), p.version.clone()))
                 .collect();
-            let packs: Vec<Value> = remote
+            let remote_ids: std::collections::HashSet<&str> =
+                remote.packs.iter().map(|rp| rp.id.as_str()).collect();
+            let mut packs: Vec<Value> = remote
                 .packs
                 .iter()
                 .map(|rp| {
@@ -130,6 +132,7 @@ pub async fn catalog_packs_list(
                         "installedVersion": inst_ver,
                         "remoteVersion": rp.version,
                         "updateAvailable": update_available,
+                        "retired": false,
                         "issueCount": rp.issue_count,
                         "seriesCount": rp.series_count,
                         "uncompressedBytes": rp.uncompressed_bytes,
@@ -137,6 +140,27 @@ pub async fn catalog_packs_list(
                     })
                 })
                 .collect();
+            // Keep retired locally-installed packs visible so users can cleanly remove them.
+            for lp in &installed {
+                if !remote_ids.contains(lp.id.as_str()) {
+                    packs.push(json!({
+                        "id": lp.id,
+                        "label": lp.label,
+                        "description": lp.description,
+                        "defaultInstalled": false,
+                        "categories": lp.categories,
+                        "installed": true,
+                        "installedVersion": lp.version,
+                        "remoteVersion": "",
+                        "updateAvailable": false,
+                        "retired": true,
+                        "issueCount": lp.issue_count,
+                        "seriesCount": lp.series_count,
+                        "uncompressedBytes": lp.db_size_bytes,
+                        "compressedBytes": lp.db_size_bytes,
+                    }));
+                }
+            }
             (
                 StatusCode::OK,
                 Json(json!({

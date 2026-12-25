@@ -4,112 +4,186 @@
 # to `packs.toml`, `subpacks.toml`, or `classify.rs` can never re-break it.
 #
 # Run against your staging database:
-#   cargo run -p archive-builder -- verify-golden
+#   cargo run --release -p archive-builder -- verify-golden
 #
 # Fields per [[cases]]:
 #   series_id             (required) Canonical series.id in catalog-staging.db
 #   note                  (optional) Why this case is pinned / linked issue #
 #   expected_content_type (optional) Expected base pack in packs.toml
-#   expected_subpacks     (optional) Subpacks from subpacks.toml that MUST match
-#   forbidden_subpacks    (optional) Subpacks from subpacks.toml that MUST NOT match
+#   expected_subpacks     (optional) Packs from subpacks.toml that MUST match
+#   forbidden_subpacks    (optional) Packs from subpacks.toml that MUST NOT match
+#   expected_categories   (optional) Topic filter chips that MUST match
+#   forbidden_categories  (optional) Topic filter chips that MUST NOT match
 
 [[cases]]
 series_id = "byte"
-note = "Anchor case: classic microcomputer magazine must not spill into music-audio"
+note = "Anchor case: classic microcomputer magazine in tech-gaming only"
 expected_content_type = "magazines"
-expected_subpacks = ["computers"]
-forbidden_subpacks = ["music-audio", "pulps", "comics", "movies-tv"]
+expected_subpacks = ["tech-gaming"]
+forbidden_subpacks = ["newsstand", "pulps", "comics", "manga"]
+expected_categories = ["Computers & Tech"]
+forbidden_categories = ["Music & Audio", "Movies & TV"]
 
 [[cases]]
 series_id = "electronic-gaming-monthly"
-note = "Anchor case: classic console video game magazine must not spill into history-culture"
+note = "Anchor case: classic console video game magazine in tech-gaming only"
 expected_content_type = "magazines"
-expected_subpacks = ["gaming"]
-forbidden_subpacks = ["history-culture", "pulps", "cars-aviation"]
+expected_subpacks = ["tech-gaming"]
+forbidden_subpacks = ["newsstand", "pulps"]
+expected_categories = ["Video Games"]
+forbidden_categories = ["History & Literature", "Cars & Aviation"]
 
 [[cases]]
 series_id = "time"
-note = "Report #5: Time magazine belongs in news-politics, never gaming"
+note = "Time magazine belongs in newsstand (News & Politics), never tech-gaming"
 expected_content_type = "magazines"
-expected_subpacks = ["news-politics"]
-forbidden_subpacks = ["gaming", "computers", "lifestyle"]
+expected_subpacks = ["newsstand"]
+forbidden_subpacks = ["tech-gaming"]
+expected_categories = ["News & Politics"]
+forbidden_categories = ["Video Games", "Computers & Tech", "Lifestyle & Hobbies"]
 
 [[cases]]
 series_id = "general"
-note = "Report #6: The Avalon Hill General tabletop wargaming magazine stays in gaming"
+note = "The Avalon Hill General tabletop wargaming magazine stays in tech-gaming (Video Games)"
 expected_content_type = "magazines"
-expected_subpacks = ["gaming"]
+expected_subpacks = ["tech-gaming"]
 forbidden_subpacks = ["pulps", "comics"]
+expected_categories = ["Video Games"]
 
 [[cases]]
 series_id = "mushoku-tensei"
-note = "Report #2: manga_novels prose light novels are classified as books and excluded from comics"
+note = "manga_novels prose light novels are classified as books and excluded from comics/manga"
 expected_content_type = "books"
 expected_subpacks = []
-forbidden_subpacks = ["comics", "uncategorized"]
+forbidden_subpacks = ["comics", "manga", "newsstand"]
 
 [[cases]]
 series_id = "forbidden-worlds"
-note = "Report #3: classic horror/fantasy comic series belongs in comics"
+note = "Classic horror/fantasy comic series belongs in comics (not manga or books)"
 expected_content_type = "comics"
 expected_subpacks = ["comics"]
-forbidden_subpacks = ["uncategorized"]
+forbidden_subpacks = ["manga", "newsstand"]
 
 [[cases]]
 series_id = "issue"
-note = "Report #1: generic 'issue' parser bucket must never be exported into any catalog"
+note = "GitHub #2: generic 'issue' parser bucket must never be exported into any pack"
 expected_subpacks = []
-forbidden_subpacks = ["comics", "zines", "newsletters", "uncategorized"]
+forbidden_subpacks = ["comics", "manga", "zines", "newsletters", "newsstand"]
 
 [[cases]]
 series_id = "uncategorized"
-note = "Report #4: catch-all 'uncategorized' non-Latin bucket must never be exported into any catalog"
+note = "GitHub #1: catch-all 'uncategorized' non-Latin bucket must never be exported"
 expected_subpacks = []
-forbidden_subpacks = ["computers", "gaming", "scientific", "uncategorized"]
+forbidden_subpacks = ["tech-gaming", "newsstand", "comics", "manga"]
 
 [[cases]]
 series_id = "boletin-oficial-de-la-republica-argentina"
 note = "Guard: official gazettes in IA newsmagazines must stay excluded as newspapers"
 expected_content_type = "newspapers"
 expected_subpacks = []
-forbidden_subpacks = ["news-politics", "uncategorized"]
+forbidden_subpacks = ["newsstand", "tech-gaming"]
 
 [[cases]]
 series_id = "diario-oficial-uruguay"
 note = "Guard: official gazettes in IA newsmagazines must stay excluded as newspapers"
 expected_content_type = "newspapers"
 expected_subpacks = []
-forbidden_subpacks = ["news-politics", "uncategorized"]
+forbidden_subpacks = ["newsstand", "tech-gaming"]
 
 [[cases]]
 series_id = "mit-technology-review"
-note = "Guard: MIT Technology Review stays in computers even when also in newsmagazines"
+note = "Guard: MIT Technology Review spans tech-gaming (Computers & Tech) and newsstand (News & Politics)"
 expected_content_type = "magazines"
-expected_subpacks = ["computers"]
+expected_subpacks = ["tech-gaming", "newsstand"]
+expected_categories = ["Computers & Tech", "News & Politics"]
 
 [[cases]]
 series_id = "scientific-american"
-note = "Guard: Scientific American stays in scientific without cars-aviation/music-audio spillover"
+note = "Guard: Scientific American stays in tech-gaming (Science & Mechanics) without spillover"
 expected_content_type = "magazines"
-expected_subpacks = ["scientific"]
-forbidden_subpacks = ["cars-aviation", "music-audio"]
+expected_subpacks = ["tech-gaming"]
+forbidden_subpacks = ["newsstand"]
+expected_categories = ["Science & Mechanics"]
+forbidden_categories = ["Cars & Aviation", "Music & Audio"]
 
 [[cases]]
 series_id = "house-and-garden"
-note = "Guard: House & Garden lands in lifestyle via garden keyword"
+note = "Guard: House & Garden lands in newsstand (Lifestyle & Hobbies)"
 expected_content_type = "magazines"
-expected_subpacks = ["lifestyle"]
+expected_subpacks = ["newsstand"]
+forbidden_subpacks = ["tech-gaming"]
+expected_categories = ["Lifestyle & Hobbies"]
 
 [[cases]]
 series_id = "macleans"
-note = "Guard: Macleans Magazine rescued from uncategorized into news-politics"
+note = "Guard: Macleans Magazine lands in newsstand (News & Politics)"
 expected_content_type = "magazines"
-expected_subpacks = ["news-politics"]
-forbidden_subpacks = ["uncategorized"]
+expected_subpacks = ["newsstand"]
+forbidden_subpacks = ["tech-gaming"]
+expected_categories = ["News & Politics"]
 
 [[cases]]
 series_id = "dragon"
-note = "Guard: Dragon Magazine (sparsely tagged tabletop RPG run) stays in gaming"
+note = "Guard: Dragon Magazine (sparsely tagged tabletop RPG run) stays in tech-gaming (Video Games)"
 expected_content_type = "magazines"
-expected_subpacks = ["gaming"]
-forbidden_subpacks = ["arts-design", "uncategorized"]
+expected_subpacks = ["tech-gaming"]
+forbidden_subpacks = ["newsstand"]
+expected_categories = ["Video Games"]
+forbidden_categories = ["Art & Design"]
+
+[[cases]]
+series_id = "stuff-magazine-usa"
+note = "Stuff magazine USA belongs in newsstand (Lifestyle & Hobbies), never tech-gaming"
+expected_content_type = "magazines"
+expected_subpacks = ["newsstand"]
+forbidden_subpacks = ["tech-gaming"]
+expected_categories = ["Lifestyle & Hobbies"]
+forbidden_categories = ["Video Games", "Sports & Outdoors"]
+
+[[cases]]
+series_id = "cracked"
+note = "GitHub #3: Cracked comic-satire magazine belongs in comics (Humor & Satire) alongside MAD"
+expected_content_type = "comics"
+expected_subpacks = ["comics"]
+forbidden_subpacks = ["newsstand", "manga"]
+expected_categories = ["Humor & Satire"]
+
+[[cases]]
+series_id = "starblazer"
+note = "GitHub #4: Starblazer sci-fi picture-library comic belongs in comics (Sci-Fi & Fantasy)"
+expected_content_type = "comics"
+expected_subpacks = ["comics"]
+forbidden_subpacks = ["tech-gaming", "newsstand", "manga"]
+expected_categories = ["Sci-Fi & Fantasy"]
+
+[[cases]]
+series_id = "new-yorker-the"
+note = "GitHub #5: The New Yorker belongs in newsstand (History & Literature)"
+expected_content_type = "magazines"
+expected_subpacks = ["newsstand"]
+forbidden_subpacks = ["tech-gaming"]
+expected_categories = ["History & Literature"]
+
+[[cases]]
+series_id = "popular-mechanics"
+note = "GitHub #6: Popular Mechanics belongs in tech-gaming (Science & Mechanics)"
+expected_content_type = "magazines"
+expected_subpacks = ["tech-gaming"]
+forbidden_subpacks = ["newsstand"]
+expected_categories = ["Science & Mechanics"]
+
+[[cases]]
+series_id = "life"
+note = "GitHub #7: Life Magazine belongs in newsstand (Lifestyle & Hobbies)"
+expected_content_type = "magazines"
+expected_subpacks = ["newsstand"]
+forbidden_subpacks = ["tech-gaming"]
+expected_categories = ["Lifestyle & Hobbies"]
+
+[[cases]]
+series_id = "asimovs-sf"
+note = "GitHub #8: Asimov's SF Magazine belongs in pulps (Science Fiction)"
+expected_content_type = "pulps"
+expected_subpacks = ["pulps"]
+forbidden_subpacks = ["newsstand", "tech-gaming"]
+expected_categories = ["Science Fiction"]

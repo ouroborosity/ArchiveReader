@@ -123,6 +123,10 @@ pub struct GoldenCase {
     pub expected_subpacks: Vec<String>,
     #[serde(default)]
     pub forbidden_subpacks: Vec<String>,
+    #[serde(default)]
+    pub expected_categories: Vec<String>,
+    #[serde(default)]
+    pub forbidden_categories: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -619,6 +623,20 @@ pub fn verify_golden(
                 ));
             }
         }
+        for exp_cat in &case.expected_categories {
+            if !cats.iter().any(|c| c.eq_ignore_ascii_case(exp_cat)) {
+                failures.push(format!(
+                    "expected category '{exp_cat}' missing (actual: {cats:?})"
+                ));
+            }
+        }
+        for forb_cat in &case.forbidden_categories {
+            if cats.iter().any(|c| c.eq_ignore_ascii_case(forb_cat)) {
+                failures.push(format!(
+                    "forbidden category '{forb_cat}' matched (actual: {cats:?})"
+                ));
+            }
+        }
 
         let is_pass = failures.is_empty();
         if is_pass {
@@ -728,7 +746,9 @@ mod tests {
         let dossier = &triage.dossiers[0];
         assert!(dossier.found_in_db);
         assert_eq!(dossier.proposed_content_type.as_deref(), Some("magazines"));
-        assert!(dossier.proposed_subpacks.contains(&"computers".to_string()));
+        assert!(dossier
+            .proposed_subpacks
+            .contains(&"tech-gaming".to_string()));
         assert!(!dossier.category_breakdowns.is_empty());
         assert!(!dossier.category_breakdowns[0].hits.is_empty());
 
@@ -737,10 +757,10 @@ mod tests {
         assert_eq!(diff.changes[0].series_id, "byte");
         assert!(diff.changes[0]
             .added_subpacks
-            .contains(&"computers".to_string()));
+            .contains(&"tech-gaming".to_string()));
         assert!(diff.changes[0]
             .removed_subpacks
-            .contains(&"uncategorized".to_string()));
+            .contains(&"newsstand".to_string()));
 
         drop(db);
         let _ = fs::remove_dir_all(&base_dir);

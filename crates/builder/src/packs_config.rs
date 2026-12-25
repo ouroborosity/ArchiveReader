@@ -96,6 +96,7 @@ mod tests {
                 "magazines",
                 "pulps",
                 "comics",
+                "manga",
                 "zines",
                 "newsletters",
                 "catalogs"
@@ -108,6 +109,8 @@ mod tests {
 
         let newspapers = cfg.pack_by_id("newspapers").unwrap();
         assert!(!newspapers.export);
+        let books = cfg.pack_by_id("books").unwrap();
+        assert!(!books.export);
     }
 
     #[test]

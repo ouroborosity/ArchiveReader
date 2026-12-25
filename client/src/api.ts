@@ -252,6 +252,7 @@ export interface CatalogPackEntry {
   installedVersion: string | null;
   remoteVersion: string;
   updateAvailable: boolean;
+  retired?: boolean;
   issueCount: number;
   seriesCount: number;
   uncompressedBytes: number;

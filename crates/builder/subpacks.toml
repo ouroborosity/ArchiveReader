@@ -1,129 +1,76 @@
-# User-facing standalone catalog sub-packs exported from the master staging database.
+# User-facing standalone catalog packs exported from the master staging database.
 #
-# Rules:
-# - Each sub-pack is built as its own self-contained `catalog-<id>.db.gz` file.
-# - Series with fewer than `min_issues` (default: 5) are excluded from every sub-pack,
-#   including `uncategorized`.
-# - A series may match multiple sub-packs; ArchiveReader deduplicates by `series.id`
-#   and `identifier` at runtime so overlapping series only appear once in the rack.
-# - Series with `content_type = "newspapers"` are always excluded from export.
+# Architecture:
+# - Downloadable packs are organized into 8 clean format/super-packs; fine-grained
+#   topic browsing happens via Category filter chips inside each pack.
+# - Series with fewer than `min_issues` (default: 5) are excluded from every pack.
+# - Series with `content_type` in ("newspapers", "books") or junk parser bucket IDs
+#   are always excluded from export.
+# - A series may appear in both `tech-gaming` and `newsstand` if it spans both domains
+#   (e.g. MIT Technology Review); ArchiveReader deduplicates by `series.id` at runtime.
 
 default_min_issues = 5
 
 [[subpacks]]
-id = "computers"
-label = "Computers & Tech"
-description = "Computing magazines, hardware guides, programming, software, and user group bulletins."
+id = "tech-gaming"
+label = "Tech, Gaming & Science"
+description = "Computing, retro tech, video games, tabletop RPGs, electronics, amateur radio, science, and mechanics magazines."
 default_installed = true
 min_issues = 5
-source_types = ["magazines", "newsletters", "catalogs"]
-match_categories = ["Computers & Tech", "Computing & User Groups", "Computers & Software"]
-categories = ["Computers & Tech", "Computing & User Groups", "Computers & Software", "General"]
+source_types = ["magazines"]
+match_categories = [
+  "Computers & Tech",
+  "Video Games",
+  "Electronics & Radio",
+  "Science & Mechanics",
+]
+categories = [
+  "Computers & Tech",
+  "Video Games",
+  "Electronics & Radio",
+  "Science & Mechanics",
+]
 
 [[subpacks]]
-id = "gaming"
-label = "Gaming"
-description = "Video game magazines, console reviews, arcades, gaming zines, and tabletop RPGs."
-default_installed = false
-min_issues = 5
-source_types = ["magazines", "zines"]
-match_categories = ["Video Games", "Gaming & Tech"]
-categories = ["Video Games", "Gaming & Tech", "General"]
-
-[[subpacks]]
-id = "scientific"
-label = "Scientific"
-description = "Science, nature, astronomy, physics, electronics, amateur radio, and academic research."
-default_installed = false
-min_issues = 5
-source_types = ["magazines", "newsletters", "catalogs"]
-match_categories = ["Science & Nature", "Science & Academic", "Electronics & Radio", "Electronics & Audio"]
-categories = ["Science & Nature", "Electronics & Radio", "Electronics & Audio", "Science & Academic", "General"]
-
-[[subpacks]]
-id = "movies-tv"
-label = "Movies & TV"
-description = "Cinema, television, film criticism, animation, and entertainment magazines."
+id = "newsstand"
+label = "Newsstand & Culture"
+description = "General-interest magazines, news, movies, music, arts, history, literature, humor, lifestyle, cars, sports, kids, and faith."
 default_installed = false
 min_issues = 5
 source_types = ["magazines"]
-match_categories = ["Movies & TV"]
-categories = ["Movies & TV", "General"]
-
-[[subpacks]]
-id = "music-audio"
-label = "Music & Audio"
-description = "Music journalism, rock, jazz, punk, audio gear, and vinyl culture."
-default_installed = false
-min_issues = 5
-source_types = ["magazines", "zines"]
-match_categories = ["Music & Audio", "Music & Punk"]
-categories = ["Music & Audio", "Music & Punk", "General"]
-
-[[subpacks]]
-id = "arts-design"
-label = "Arts & Design"
-description = "Art, design, photography, architecture, illustration, crafts, and cultural reviews."
-default_installed = false
-min_issues = 5
-source_types = ["magazines", "zines", "newsletters"]
-match_categories = ["Art & Design", "Art & Comics", "Arts & Culture"]
-categories = ["Art & Design", "Art & Comics", "Arts & Culture", "General"]
-
-[[subpacks]]
-id = "cars-aviation"
-label = "Cars & Aviation"
-description = "Automotive, motorcycles, racing, aviation, aerospace, trains, and parts catalogs."
-default_installed = false
-min_issues = 5
-source_types = ["magazines", "pulps", "catalogs"]
-match_categories = ["Cars & Aviation", "Automotive & Parts", "Aviation & War"]
-categories = ["Cars & Aviation", "Automotive & Parts", "Aviation & War", "General"]
-
-[[subpacks]]
-id = "history-culture"
-label = "History & Culture"
-description = "History, literature, archaeology, philosophy, folklore, and literary periodicals."
-default_installed = false
-min_issues = 5
-source_types = ["magazines", "zines"]
-match_categories = ["History & Culture", "Personal & Literary"]
-categories = ["History & Culture", "Personal & Literary", "General"]
-
-[[subpacks]]
-id = "lifestyle"
-label = "Lifestyle & Hobbies"
-description = "Cooking, gardening, travel, DIY, home, fashion, clubs, and hobbyist publications."
-default_installed = false
-min_issues = 5
-source_types = ["magazines", "zines", "newsletters", "catalogs"]
-match_categories = ["Lifestyle & Hobbies", "DIY & Culture", "Clubs & Hobbies", "Home & Garden", "Fashion & Department", "Toys & Games", "Tools & Hardware"]
-categories = ["Lifestyle & Hobbies", "DIY & Culture", "Clubs & Hobbies", "Home & Garden", "Fashion & Department", "Toys & Games", "Tools & Hardware", "General"]
-
-[[subpacks]]
-id = "news-politics"
-label = "News & Politics"
-description = "News, politics, economics, business, activism, trade, and community publications."
-default_installed = false
-min_issues = 5
-source_types = ["magazines", "zines", "newsletters"]
-match_categories = ["News & Politics", "Politics & Activism", "Business & Trade", "Community & Local"]
-categories = ["News & Politics", "Politics & Activism", "Business & Trade", "Community & Local", "General"]
-
-[[subpacks]]
-id = "sports-outdoors"
-label = "Sports & Outdoors"
-description = "Sports, fishing, hunting, camping, climbing, cycling, and outdoor magazines."
-default_installed = false
-min_issues = 5
-source_types = ["magazines"]
-match_categories = ["Sports & Outdoors"]
-categories = ["Sports & Outdoors", "General"]
+match_categories = [
+  "News & Politics",
+  "Movies & TV",
+  "Music & Audio",
+  "Art & Design",
+  "History & Literature",
+  "Humor & Satire",
+  "Lifestyle & Hobbies",
+  "Cars & Aviation",
+  "Sports & Outdoors",
+  "Kids & Youth",
+  "Faith & Religion",
+  "General",
+]
+categories = [
+  "News & Politics",
+  "Movies & TV",
+  "Music & Audio",
+  "Art & Design",
+  "History & Literature",
+  "Humor & Satire",
+  "Lifestyle & Hobbies",
+  "Cars & Aviation",
+  "Sports & Outdoors",
+  "Kids & Youth",
+  "Faith & Religion",
+  "General",
+]
 
 [[subpacks]]
 id = "pulps"
-label = "Pulps"
-description = "Classic pulp fiction spanning science fiction, weird tales, mystery, horror, adventure, and westerns."
+label = "Pulps & Genre Fiction"
+description = "Classic pulp fiction and genre digests spanning science fiction, weird tales, mystery, horror, adventure, and westerns."
 default_installed = false
 min_issues = 5
 source_types = ["pulps"]
@@ -142,7 +89,7 @@ categories = [
 [[subpacks]]
 id = "comics"
 label = "Comics"
-description = "Comic books, golden and silver age issues, manga, indie strips, and cartoon anthologies."
+description = "Western and European comic books, golden and silver age issues, indie strips, and illustrated humor magazines."
 default_installed = false
 min_issues = 5
 source_types = ["comics"]
@@ -151,15 +98,32 @@ categories = [
   "Sci-Fi & Fantasy",
   "Humor & Satire",
   "Horror & Crime",
-  "Manga & International",
   "Indie & Underground",
   "Classic Strips",
+  "International",
+  "General",
+]
+
+[[subpacks]]
+id = "manga"
+label = "Manga & Anime"
+description = "Manga serials, anime magazines, doujinshi, manhwa, and Japanese graphic periodicals."
+default_installed = false
+min_issues = 5
+source_types = ["manga"]
+categories = [
+  "Action & Shonen",
+  "Sci-Fi & Fantasy",
+  "Comedy & Slice of Life",
+  "Horror & Mystery",
+  "Anime Magazines",
+  "Doujinshi & Indie",
   "General",
 ]
 
 [[subpacks]]
 id = "zines"
-label = "Zines"
+label = "Zines & Underground"
 description = "Independent zines, fanzines, punk publications, DIY booklets, and underground press."
 default_installed = false
 min_issues = 5
@@ -177,7 +141,7 @@ categories = [
 
 [[subpacks]]
 id = "newsletters"
-label = "Newsletters"
+label = "Newsletters & Bulletins"
 description = "User group newsletters, hobby bulletins, club journals, trade digests, and community dispatches."
 default_installed = false
 min_issues = 5
@@ -194,7 +158,7 @@ categories = [
 
 [[subpacks]]
 id = "catalogs"
-label = "Catalogs"
+label = "Catalogs & Brochures"
 description = "Mail-order catalogs, trade catalogs, equipment brochures, seed catalogs, and vintage price lists."
 default_installed = false
 min_issues = 5
@@ -210,12 +174,3 @@ categories = [
   "Automotive & Parts",
   "General",
 ]
-
-[[subpacks]]
-id = "uncategorized"
-label = "Uncategorized"
-description = "Series with 5 or more issues that do not fall into any themed pack."
-default_installed = false
-min_issues = 5
-catch_all = true
-categories = ["General"]

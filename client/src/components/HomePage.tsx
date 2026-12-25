@@ -905,6 +905,45 @@ export function HomePage({
           </div>
         )}
 
+        {availableFilters.categories.length > 1 && (
+          <div
+            className="flex items-center gap-1.5 overflow-x-auto pb-1"
+            role="group"
+            aria-label="Filter by topic"
+          >
+            <button
+              type="button"
+              aria-pressed={!filters.category}
+              onClick={() => updateFilters({ category: undefined })}
+              className={`min-h-8 whitespace-nowrap rounded-lg border px-2.5 py-1 text-[11px] font-medium transition sm:min-h-0 ${
+                !filters.category
+                  ? 'border-zinc-600 bg-zinc-800 text-zinc-100'
+                  : 'border-zinc-800/80 bg-zinc-900/50 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
+              }`}
+            >
+              All Topics
+            </button>
+            {availableFilters.categories.map((cat) => {
+              const active = filters.category === cat;
+              return (
+                <button
+                  key={cat}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => updateFilters({ category: active ? undefined : cat })}
+                  className={`min-h-8 whitespace-nowrap rounded-lg border px-2.5 py-1 text-[11px] font-medium transition sm:min-h-0 ${
+                    active
+                      ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
+                      : 'border-zinc-800/80 bg-zinc-900/50 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
+                  }`}
+                >
+                  {cat}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
         {filterBar}
 
         {loadError ? (

@@ -218,37 +218,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn loads_default_subpacks_toml_with_min_5_and_uncategorized() {
+    fn loads_default_subpacks_toml_with_min_5_and_eight_format_packs() {
         let cfg = SubpacksConfig::load_default().unwrap();
         assert_eq!(cfg.default_min_issues, 5);
-        assert!(cfg.subpack_by_id("computers").unwrap().default_installed);
-        assert!(cfg.subpack_by_id("gaming").is_some());
-        assert!(cfg.subpack_by_id("scientific").is_some());
-        assert!(cfg.subpack_by_id("lifestyle").is_some());
-        let uncat = cfg.subpack_by_id("uncategorized").unwrap();
-        assert!(uncat.catch_all);
-        assert!(!uncat.default_installed);
-        assert_eq!(uncat.effective_min_issues(cfg.default_min_issues), 5);
+        assert_eq!(cfg.subpacks.len(), 8);
+        assert!(cfg.subpack_by_id("tech-gaming").unwrap().default_installed);
+        assert!(cfg.subpack_by_id("newsstand").is_some());
+        assert!(cfg.subpack_by_id("pulps").is_some());
+        assert!(cfg.subpack_by_id("comics").is_some());
+        assert!(cfg.subpack_by_id("manga").is_some());
+        assert!(cfg.subpack_by_id("zines").is_some());
+        assert!(cfg.subpack_by_id("newsletters").is_some());
+        assert!(cfg.subpack_by_id("catalogs").is_some());
     }
 
     #[test]
     fn series_can_match_multiple_subpacks_and_respects_min_issues() {
         let cfg = SubpacksConfig::load_default().unwrap();
-        let cats = vec!["Computing & User Groups".to_string()];
+        let cats = vec![
+            "Computers & Tech".to_string(),
+            "News & Politics".to_string(),
+        ];
         let row = SeriesMatchRow {
-            id: "apple-user-group",
-            content_type: "newsletters",
+            id: "mit-technology-review",
+            content_type: "magazines",
             issue_count: 12,
             categories: &cats,
         };
-        let matched: Vec<&str> = cfg
-            .subpacks
-            .iter()
-            .filter(|sp| cfg.matches_non_catch_all(sp, &row))
-            .map(|sp| sp.id.as_str())
-            .collect();
-        assert!(matched.contains(&"computers"));
-        assert!(matched.contains(&"newsletters"));
+        let matched = cfg.matching_subpack_ids(&row);
+        assert!(matched.contains(&"tech-gaming".to_string()));
+        assert!(matched.contains(&"newsstand".to_string()));
 
         let small_row = SeriesMatchRow {
             id: "tiny-zine",
@@ -256,10 +255,7 @@ mod tests {
             issue_count: 4,
             categories: &cats,
         };
-        assert!(!cfg
-            .subpacks
-            .iter()
-            .any(|sp| cfg.matches_non_catch_all(sp, &small_row)));
+        assert!(cfg.matching_subpack_ids(&small_row).is_empty());
     }
 
     #[test]

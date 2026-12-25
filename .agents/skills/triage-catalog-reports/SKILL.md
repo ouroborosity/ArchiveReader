@@ -12,11 +12,15 @@ Follow this protocol whenever the user asks to check, review, or fix reported ca
 Collect reports from both sources and merge them into a single JSON file in scratch (e.g., `reports-batch.json` containing an array of `{ seriesId, seriesName, reportedFromPack, suggestedPack, note }`):
 
 1. **GitHub Issues (community & synced reports):**
-   Run:
-   ```powershell
-   gh issue list --repo ouroborosity/ArchiveReader --label catalog-sorting --state open --limit 100 --json number,title,body,comments,url
-   ```
-   Extract every fenced ```` ```json catalog-report ```` block from each issue's `body` and `comments`. Track issue numbers per `seriesId` so resolved issues can be commented on and closed at the end.
+   Fetch open issues labeled `catalog-sorting` from `ouroborosity/ArchiveReader`:
+   - If `gh` CLI is installed:
+     ```powershell
+     gh issue list --repo ouroborosity/ArchiveReader --label catalog-sorting --state open --limit 100 --json number,title,body,comments,url
+     ```
+   - Otherwise use the public GitHub REST API:
+     `GET https://api.github.com/repos/ouroborosity/ArchiveReader/issues?labels=catalog-sorting&state=open&per_page=100`
+     (and fetch `comments_url` for any issue with `comments > 0`).
+   Extract every fenced ```` ```json catalog-report ```` block from each issue's `body` and `comments`. Track issue numbers per `seriesId` so resolved issues can be closed automatically via commit message (`Closes #N`).
 
 2. **Local report queue:**
    Check if `data/sorting-reports.jsonl` exists and include any entries from it as well.
@@ -75,4 +79,5 @@ After editing `packs.toml`, `subpacks.toml`, and/or `classify.rs`:
 Summarize for the user:
 - Each reported series, why it landed in the wrong catalog, and where it now goes.
 - The generalized rule changes made and their whole-catalog impact (`subpackDeltas` + notable sibling improvements).
-- Ask before running `archive-builder reclassify` / `export` or closing the GitHub issues (when confirmed, close each resolved GitHub issue with a concise comment explaining the rule fix).
+- Ask before running `archive-builder reclassify` / `export`.
+- For closing resolved GitHub issues, prepare/include `Closes #N` lines (one per resolved issue number) in the commit message so GitHub automatically closes them as completed and links them to the rule-fix commit on push.

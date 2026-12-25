@@ -580,12 +580,12 @@ mod tests {
         let subpacks_cfg = SubpacksConfig::load_default().unwrap();
 
         // Seed:
-        // - byte (magazines, 5 issues) -> computers
-        // - apple-ug (newsletters, 5 issues, Computing & User Groups) -> computers AND newsletters
+        // - byte (magazines, 5 issues, Computers & Tech) -> tech-gaming
+        // - apple-ug (newsletters, 5 issues, Computing & User Groups) -> newsletters
         // - astounding (pulps, 5 issues) -> pulps
-        // - mystery-mag (magazines, 6 issues, General) -> uncategorized
+        // - mystery-mag (magazines, 6 issues, General) -> newsstand
         // - tiny-mag (magazines, 4 issues, Computers & Tech) -> excluded everywhere (< 5)
-        // - tiny-uncat (magazines, 3 issues, General) -> excluded from uncategorized (< 5)
+        // - tiny-uncat (magazines, 3 issues, General) -> excluded everywhere (< 5)
         // - diario (newspapers, 10 issues) -> always excluded
         db.conn
             .execute_batch(
@@ -604,7 +604,7 @@ mod tests {
                    ('byte-1980', 'byte', 'Byte January 1980', 'computers', 'Microcomputer hardware review', 0),
                    ('apple-ug-1', 'apple-ug', 'Apple UG #1', 'computers', 'User group bulletin', 0),
                    ('astounding-1950', 'astounding', 'Astounding 1950', 'science fiction, short stories', 'Classic science fiction short story anthology', 0),
-                   ('mystery-mag-1', 'mystery-mag', 'Mystery #1', 'general', 'Uncategorized issue', 0),
+                   ('mystery-mag-1', 'mystery-mag', 'Mystery #1', 'general', 'General magazine issue', 0),
                    ('tiny-mag-1', 'tiny-mag', 'Tiny Tech #1', 'computers', 'Too few issues', 0),
                    ('tiny-uncat-1', 'tiny-uncat', 'Tiny Misc #1', 'general', 'Too few issues', 0),
                    ('diario-1990', 'diario', 'Diario Oficial 1990', 'official gazette', 'Daily official gazette', 0);",
@@ -628,23 +628,23 @@ mod tests {
         assert_eq!(manifest.packs.len(), subpacks_cfg.subpacks.len());
         assert!(manifest.packs.iter().all(|p| p.id != "newspapers"));
 
-        let computers_entry = manifest.packs.iter().find(|p| p.id == "computers").unwrap();
-        assert_eq!(computers_entry.series_count, 2); // byte + apple-ug (tiny-mag excluded)
-        assert_eq!(computers_entry.issue_count, 2);
+        let tech_entry = manifest
+            .packs
+            .iter()
+            .find(|p| p.id == "tech-gaming")
+            .unwrap();
+        assert_eq!(tech_entry.series_count, 1); // byte only (tiny-mag excluded)
+        assert_eq!(tech_entry.issue_count, 1);
 
         let newsletters_entry = manifest
             .packs
             .iter()
             .find(|p| p.id == "newsletters")
             .unwrap();
-        assert_eq!(newsletters_entry.series_count, 1); // apple-ug overlaps!
+        assert_eq!(newsletters_entry.series_count, 1); // apple-ug
 
-        let uncat_entry = manifest
-            .packs
-            .iter()
-            .find(|p| p.id == "uncategorized")
-            .unwrap();
-        assert_eq!(uncat_entry.series_count, 1); // mystery-mag only (tiny-uncat & diario excluded)
+        let newsstand_entry = manifest.packs.iter().find(|p| p.id == "newsstand").unwrap();
+        assert_eq!(newsstand_entry.series_count, 1); // mystery-mag only (tiny-uncat & diario excluded)
 
         let pulps_entry = manifest.packs.iter().find(|p| p.id == "pulps").unwrap();
         assert_eq!(pulps_entry.issue_count, 1);

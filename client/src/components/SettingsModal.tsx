@@ -670,9 +670,14 @@ export function SettingsModal({
                                 Recommended
                               </span>
                             )}
-                            {pack.installed && !pack.updateAvailable && (
+                            {pack.installed && !pack.updateAvailable && !pack.retired && (
                               <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-300 ring-1 ring-emerald-500/30">
                                 Installed
+                              </span>
+                            )}
+                            {pack.retired && (
+                              <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-[10px] font-medium text-zinc-400 ring-1 ring-zinc-700">
+                                Legacy pack — safe to remove
                               </span>
                             )}
                             {pack.updateAvailable && (
