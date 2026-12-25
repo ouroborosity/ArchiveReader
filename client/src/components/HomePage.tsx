@@ -6,6 +6,7 @@ import {
   BookmarkPlus,
   Clock,
   Filter,
+  Flag,
   Layers,
   Loader2,
   Search,
@@ -28,6 +29,7 @@ import {
 } from '../api';
 import { CoverImage } from './CoverImage';
 import { ReadingHistoryModal } from './ReadingHistoryModal';
+import { ReportCatalogModal } from './ReportCatalogModal';
 
 const PAGE_SIZE = 60;
 
@@ -113,6 +115,8 @@ export function HomePage({
   const [savingShelf, setSavingShelf] = useState(false);
   const [newShelfName, setNewShelfName] = useState('');
   const [tagDraft, setTagDraft] = useState(filters.tag ?? '');
+  const [reportedSeriesIds, setReportedSeriesIds] = useState<Set<string>>(() => new Set());
+  const [reportingSeries, setReportingSeries] = useState<Series | null>(null);
 
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   const shelfNameInputRef = useRef<HTMLInputElement | null>(null);
@@ -209,6 +213,10 @@ export function HomePage({
           // non-fatal on initial load
         }
       });
+    void api
+      .getCatalogReports(controller.signal)
+      .then((res) => setReportedSeriesIds(new Set(res.reportedSeriesIds)))
+      .catch(() => {});
     return () => controller.abort();
   }, [refreshTrigger]);
 
@@ -960,46 +968,69 @@ export function HomePage({
                     loading ? 'opacity-60' : 'opacity-100'
                   }`}
                 >
-                  {seriesList.map((s) => (
-                    <button
-                      key={s.id}
-                      type="button"
-                      onClick={() => onOpenSeries(s.id, s.name)}
-                      className="group flex flex-col overflow-hidden rounded-xl border border-zinc-800/80 bg-[#171a21] text-left transition hover:-translate-y-0.5 hover:border-amber-500/50 hover:shadow-lg hover:shadow-black/40"
-                    >
-                      <div className="relative aspect-[3/4] w-full overflow-hidden bg-zinc-900">
-                        {s.cover_identifier ? (
-                          <CoverImage
-                            src={coverUrl(s.cover_identifier)}
-                            alt={s.name}
-                            className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
-                            iconClassName="h-10 w-10 text-zinc-700"
-                          />
-                        ) : (
-                          <div className="flex h-full w-full items-center justify-center text-zinc-700">
-                            <BookMarked className="h-10 w-10" />
+                  {seriesList.map((s) => {
+                    const isReported = reportedSeriesIds.has(s.id);
+                    return (
+                      <div
+                        key={s.id}
+                        className="group relative flex flex-col overflow-hidden rounded-xl border border-zinc-800/80 bg-[#171a21] transition hover:-translate-y-0.5 hover:border-amber-500/50 hover:shadow-lg hover:shadow-black/40"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onOpenSeries(s.id, s.name)}
+                          className="flex flex-1 flex-col text-left"
+                        >
+                          <div className="relative aspect-[3/4] w-full overflow-hidden bg-zinc-900">
+                            {s.cover_identifier ? (
+                              <CoverImage
+                                src={coverUrl(s.cover_identifier)}
+                                alt={s.name}
+                                className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                                iconClassName="h-10 w-10 text-zinc-700"
+                              />
+                            ) : (
+                              <div className="flex h-full w-full items-center justify-center text-zinc-700">
+                                <BookMarked className="h-10 w-10" />
+                              </div>
+                            )}
+                            <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/40 to-transparent p-3 pt-8">
+                              <span className="inline-block rounded-md bg-black/70 px-2 py-0.5 font-mono-code text-[11px] font-medium text-amber-300 ring-1 ring-white/10">
+                                {s.issue_count} {s.issue_count === 1 ? 'issue' : 'issues'}
+                              </span>
+                            </div>
                           </div>
-                        )}
-                        <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/40 to-transparent p-3 pt-8">
-                          <span className="inline-block rounded-md bg-black/70 px-2 py-0.5 font-mono-code text-[11px] font-medium text-amber-300 ring-1 ring-white/10">
-                            {s.issue_count} {s.issue_count === 1 ? 'issue' : 'issues'}
-                          </span>
-                        </div>
+                          <div className="p-3">
+                            <div className="line-clamp-1 font-medium text-zinc-100 group-hover:text-amber-300">
+                              {s.name}
+                            </div>
+                            <div className="mt-1 text-xs text-zinc-500">
+                              {s.first_year
+                                ? s.last_year && s.last_year !== s.first_year
+                                  ? `${s.first_year}–${s.last_year}`
+                                  : `${s.first_year}`
+                                : 'Undated'}
+                            </div>
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setReportingSeries(s);
+                          }}
+                          title={isReported ? 'Catalog issue reported' : 'Report wrong catalog'}
+                          aria-label={`Report wrong catalog for ${s.name}`}
+                          className={`absolute top-2 right-2 flex h-7 w-7 items-center justify-center rounded-lg border backdrop-blur-sm transition focus-visible:opacity-100 ${
+                            isReported
+                              ? 'border-amber-500/60 bg-amber-500/25 text-amber-300 opacity-100'
+                              : 'border-white/10 bg-black/60 text-zinc-300 opacity-75 hover:border-amber-500/50 hover:bg-black/80 hover:text-amber-300 sm:opacity-0 sm:group-hover:opacity-100'
+                          }`}
+                        >
+                          <Flag className="h-3.5 w-3.5" />
+                        </button>
                       </div>
-                      <div className="p-3">
-                        <div className="line-clamp-1 font-medium text-zinc-100 group-hover:text-amber-300">
-                          {s.name}
-                        </div>
-                        <div className="mt-1 text-xs text-zinc-500">
-                          {s.first_year
-                            ? s.last_year && s.last_year !== s.first_year
-                              ? `${s.first_year}–${s.last_year}`
-                              : `${s.first_year}`
-                            : 'Undated'}
-                        </div>
-                      </div>
-                    </button>
-                  ))}
+                    );
+                  })}
                 </div>
 
                 {(hasMore || loadingMore) && (
@@ -1128,6 +1159,20 @@ export function HomePage({
               setRecentTotalCount(rRes.totalCount);
             })
             .catch(() => {});
+        }}
+      />
+
+      <ReportCatalogModal
+        open={reportingSeries !== null}
+        onClose={() => setReportingSeries(null)}
+        series={reportingSeries}
+        reportedFromPack={effectivePack || null}
+        onReported={(report) => {
+          setReportedSeriesIds((prev) => {
+            const next = new Set(prev);
+            next.add(report.seriesId);
+            return next;
+          });
         }}
       />
     </main>

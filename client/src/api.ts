@@ -258,6 +258,51 @@ export interface CatalogPackEntry {
   compressedBytes: number;
 }
 
+export interface SortingReport {
+  id: number;
+  seriesId: string;
+  seriesName: string;
+  reportedFromPack: string | null;
+  suggestedPack: string | null;
+  currentContentType: string | null;
+  currentCategories: string | null;
+  currentTags: string | null;
+  note: string | null;
+  status: 'pending' | 'sent' | 'failed';
+  issueUrl: string | null;
+  lastError: string | null;
+  createdAt: number;
+  sentAt: number | null;
+}
+
+export interface CatalogReportsResponse {
+  endpoint: string;
+  endpointConfigured: boolean;
+  reports: SortingReport[];
+  reportedSeriesIds: string[];
+  pendingCount: number;
+  sentCount: number;
+}
+
+export interface SubmitCatalogReportBody {
+  seriesId: string;
+  seriesName?: string;
+  reportedFromPack?: string | null;
+  suggestedPack?: string | null;
+  currentContentType?: string | null;
+  currentCategories?: string | null;
+  currentTags?: string | null;
+  note?: string;
+}
+
+export interface FlushReportsSummary {
+  attempted: number;
+  sent: number;
+  failed: number;
+  remainingPending: number;
+  endpointConfigured: boolean;
+}
+
 export interface PackUpdateStatus {
   id: string;
   installed: boolean;
@@ -595,6 +640,33 @@ export const api = {
     }>('/api/catalog/update', {
       method: 'POST',
       body: JSON.stringify({ manifestUrl }),
+      signal,
+    }),
+  updateCatalogSettings: (
+    body: { manifestUrl?: string; reportEndpoint?: string },
+    signal?: AbortSignal
+  ) =>
+    apiJson<{ manifestUrl: string; reportEndpoint: string }>('/api/catalog/settings', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+      signal,
+    }),
+  getCatalogReports: (signal?: AbortSignal) =>
+    apiJson<CatalogReportsResponse>('/api/catalog/reports', { signal }),
+  submitCatalogReport: (body: SubmitCatalogReportBody, signal?: AbortSignal) =>
+    apiJson<{ report: SortingReport; endpointConfigured: boolean }>('/api/catalog/reports', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
+  flushCatalogReports: (signal?: AbortSignal) =>
+    apiJson<FlushReportsSummary>('/api/catalog/reports/flush', {
+      method: 'POST',
+      signal,
+    }),
+  deleteCatalogReport: (id: number, signal?: AbortSignal) =>
+    apiJson<{ deleted: boolean }>(`/api/catalog/reports/${id}`, {
+      method: 'DELETE',
       signal,
     }),
   checkAppUpdate: (force = false, signal?: AbortSignal) =>

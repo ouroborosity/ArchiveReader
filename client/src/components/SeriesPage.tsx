@@ -10,6 +10,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  Flag,
   HelpCircle,
   Layers,
   Loader2,
@@ -31,10 +32,12 @@ import {
 } from '../api';
 import { CoverImage } from './CoverImage';
 import { Modal } from './Modal';
+import { ReportCatalogModal } from './ReportCatalogModal';
 
 interface SeriesPageProps {
   seriesId: string;
   nameHint?: string;
+  reportedFromPack?: string | null;
   showGaps: boolean;
   onShowGapsChange: (show: boolean) => void;
   onBack: () => void;
@@ -63,6 +66,7 @@ function matchesIssueQuery(issue: Issue, q: string): boolean {
 export function SeriesPage({
   seriesId,
   nameHint,
+  reportedFromPack,
   showGaps,
   onShowGapsChange,
   onBack,
@@ -85,6 +89,8 @@ export function SeriesPage({
 
   // Wiki guide modal state
   const [wikiModalOpen, setWikiModalOpen] = useState(false);
+  const [reportModalOpen, setReportModalOpen] = useState(false);
+  const [alreadyReported, setAlreadyReported] = useState(false);
   const [wikiQuery, setWikiQuery] = useState('');
   const [wikiCandidates, setWikiCandidates] = useState<Array<{ title: string; snippet: string }>>([]);
   const [wikiSearching, setWikiSearching] = useState(false);
@@ -169,7 +175,22 @@ export function SeriesPage({
       setScanPicker(null);
       setEditingIssue(null);
       setWikiModalOpen(false);
+      setReportModalOpen(false);
+      setAlreadyReported(false);
     }
+  }, [seriesId]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void api
+      .getCatalogReports(controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted) {
+          setAlreadyReported(res.reportedSeriesIds.includes(seriesId));
+        }
+      })
+      .catch(() => {});
+    return () => controller.abort();
   }, [seriesId]);
 
   useEffect(() => {
@@ -495,6 +516,18 @@ export function SeriesPage({
                 >
                   <Edit3 className="h-3.5 w-3.5" />
                   {series.wiki_status === 'matched' ? 'Change Guide' : 'Link Wikipedia Guide'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setReportModalOpen(true)}
+                  className={`flex min-h-9 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition ${
+                    alreadyReported
+                      ? 'border-amber-500/40 bg-amber-500/15 text-amber-300 hover:bg-amber-500/20'
+                      : 'border-zinc-800 bg-zinc-900/80 text-zinc-400 hover:border-amber-500/40 hover:text-amber-300'
+                  }`}
+                >
+                  <Flag className="h-3.5 w-3.5" />
+                  {alreadyReported ? 'Catalog Reported' : 'Wrong Catalog?'}
                 </button>
               </div>
             </div>
@@ -1360,6 +1393,14 @@ export function SeriesPage({
           )}
         </div>
       </Modal>
+
+      <ReportCatalogModal
+        open={reportModalOpen}
+        onClose={() => setReportModalOpen(false)}
+        series={series}
+        reportedFromPack={reportedFromPack ?? null}
+        onReported={() => setAlreadyReported(true)}
+      />
     </main>
   );
 }

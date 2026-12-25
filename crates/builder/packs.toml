@@ -29,6 +29,7 @@ collections = [
   "videogamemagazines",
   "politicalmagazines",
   "politicalmagazinesmisc",
+  "newsmagazines",
   "faithmagazines",
   "lifestylemagazines",
   "lifestylemagazines_misc",
@@ -44,6 +45,7 @@ collections = [
 ]
 tags = ["computers", "video games", "science", "electronics", "movies", "music", "photography", "aviation", "automotive", "sports", "fashion", "cooking"]
 title_keywords = ["magazine", "review", "monthly", "weekly", "digest", "world", "journal"]
+exclude_keywords = ["official gazette", "diario oficial", "boletin oficial", "bollettino ufficiale", "journal officiel", "bundesgesetzblatt", "gaceta oficial", "diario da republica", "gazette officielle", "monitorul oficial", "gazzetta ufficiale", "diario de sesiones", "diario sesiones", "lopinione", "l'opinione"]
 categories = [
   "Computers & Tech",
   "Video Games",
@@ -62,7 +64,7 @@ categories = [
 
 [packs.category_rules]
 "Computers & Tech" = ["computers", "computer", "computing", "software", "programming", "hardware", "internet", "apple", "macintosh", "amiga", "atari", "commodore", "linux", "windows", "unix", "byte", "microcomputing", "technology", "pc"]
-"Video Games" = ["video games", "gaming", "games", "nintendo", "playstation", "sega", "arcade", "xbox", "retrogaming", "console", "computer games", "role-playing games", "rpg", "dungeons", "tabletop"]
+"Video Games" = ["video games", "gaming", "games", "nintendo", "playstation", "sega", "arcade", "xbox", "retrogaming", "console", "computer games", "role-playing games", "rpg", "ttrpg", "dnd", "tsr", "dungeons", "tabletop", "wargames", "wargaming", "board games", "boardgames"]
 "Science & Nature" = ["science", "nature", "astronomy", "physics", "chemistry", "biology", "mathematics", "space", "ecology", "environment", "wildlife", "geology", "medicine", "scientific"]
 "Electronics & Radio" = ["electronics", "radio", "amateur radio", "ham radio", "circuits", "telecommunications", "robotics", "engineering", "audio engineering", "hifi", "hi-fi", "stereo", "synthesizer", "diy electronics"]
 "Movies & TV" = ["movies", "film", "cinema", "television", "tv", "horror films", "sci-fi films", "animation", "hollywood", "video", "screen"]
@@ -70,7 +72,7 @@ categories = [
 "Art & Design" = ["art", "design", "architecture", "photography", "graphic design", "illustration", "typography", "crafts", "fashion", "ceramics", "painting"]
 "Cars & Aviation" = ["automotive", "cars", "car", "automobile", "motorcycle", "motorcycles", "aviation", "aircraft", "airplane", "aerospace", "flying", "racing", "motorsport", "trains", "railroad", "boating"]
 "History & Culture" = ["history", "archaeology", "culture", "literature", "books", "military history", "world war", "biography", "anthropology", "mythology", "philosophy", "folklore"]
-"Lifestyle & Hobbies" = ["lifestyle", "hobbies", "cooking", "food", "recipes", "gardening", "travel", "home", "woodworking", "knitting", "model railroad", "models", "pets", "health", "fitness", "diy"]
+"Lifestyle & Hobbies" = ["lifestyle", "hobbies", "cooking", "food", "recipes", "garden", "gardening", "travel", "home", "woodworking", "knitting", "model railroad", "models", "pets", "health", "fitness", "diy"]
 "News & Politics" = ["news", "politics", "current events", "economics", "business", "finance", "government", "law", "society", "international", "journalism", "affairs"]
 "Sports & Outdoors" = ["sports", "football", "baseball", "basketball", "soccer", "hockey", "tennis", "golf", "fishing", "hunting", "camping", "hiking", "climbing", "cycling", "skiing", "outdoors", "surfing"]
 
@@ -115,6 +117,7 @@ default_installed = false
 export = true
 priority = 60
 collections = ["comics", "comics_inbox"]
+exclude_collections = ["manga_novels"]
 tags = ["comics", "comic books", "graphic novel", "graphic novels", "manga", "superheroes", "superhero", "cartoon", "cartoons", "webcomic", "comic strip", "golden age", "silver age", "underground comix"]
 title_keywords = ["comic", "comics", "manga", "comix", "batman", "superman", "spider-man", "x-men", "avengers", "action comics", "detective comics", "mad magazine", "heavy metal"]
 weak_title_keywords = ["annual"]
@@ -241,7 +244,21 @@ export = false
 priority = 70
 collections = ["newspapers", "pub_newspapers"]
 tags = ["newspaper", "newspapers", "daily newspaper", "official gazette", "gazette", "diario oficial", "boletin oficial", "bollettino ufficiale", "journal officiel", "bundesgesetzblatt", "gaceta oficial", "diario da republica", "gazette officielle", "monitorul oficial"]
-title_keywords = ["diario oficial", "boletin oficial", "bollettino ufficiale", "journal officiel", "bundesgesetzblatt", "gaceta oficial", "diario da republica", "gazette officielle", "monitorul oficial", "official gazette", "gazzetta ufficiale", "newspaper", "times-news", "times news", "lopinione", "l'opinione", "daily gazette", "daily herald", "daily chronicle", "evening post"]
+title_keywords = ["diario oficial", "boletin oficial", "bollettino ufficiale", "journal officiel", "bundesgesetzblatt", "gaceta oficial", "diario da republica", "gazette officielle", "monitorul oficial", "official gazette", "gazzetta ufficiale", "diario de sesiones", "diario sesiones", "newspaper", "times-news", "times news", "lopinione", "l'opinione", "daily gazette", "daily herald", "daily chronicle", "evening post"]
+categories = ["General"]
+
+[packs.category_rules]
+
+[[packs]]
+id = "books"
+label = "Books & Light Novels"
+description = "Staged-only prose books and light novels (skipped during export)."
+default_installed = false
+export = false
+priority = 75
+collections = ["manga_novels"]
+tags = ["light novel", "light novels", "baka-tsuki", "web novel"]
+title_keywords = ["baka-tsuki", "light novel"]
 categories = ["General"]
 
 [packs.category_rules]

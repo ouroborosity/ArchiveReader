@@ -107,25 +107,14 @@ fn compute_subpack_memberships(
         .map(|sp| (sp.id.clone(), Vec::new()))
         .collect();
 
-    let catch_all_ids: Vec<(String, i64)> = subpacks_cfg
-        .subpacks
-        .iter()
-        .filter(|sp| sp.catch_all)
-        .map(|sp| {
-            (
-                sp.id.clone(),
-                sp.effective_min_issues(subpacks_cfg.default_min_issues),
-            )
-        })
-        .collect();
-
-    // Only consider non-newspaper series with at least 1 issue.
+    // Only consider exportable non-newspaper / non-book series with at least 1 issue.
     let mut stmt = staging
         .conn
         .prepare(
             "SELECT id, COALESCE(content_type, 'magazines'), issue_count, categories
              FROM series
-             WHERE COALESCE(content_type, 'magazines') != 'newspapers' AND issue_count > 0",
+             WHERE COALESCE(content_type, 'magazines') NOT IN ('newspapers', 'books')
+               AND issue_count > 0",
         )
         .map_err(|e| e.to_string())?;
 
@@ -150,23 +139,9 @@ fn compute_subpack_memberships(
             categories: &categories,
         };
 
-        let mut matched_any = false;
-        for sp in &subpacks_cfg.subpacks {
-            if subpacks_cfg.matches_non_catch_all(sp, &match_row) {
-                if let Some(list) = memberships.get_mut(&sp.id) {
-                    list.push(id.clone());
-                }
-                matched_any = true;
-            }
-        }
-
-        if !matched_any {
-            for (ca_id, min_issues) in &catch_all_ids {
-                if issue_count >= *min_issues {
-                    if let Some(list) = memberships.get_mut(ca_id) {
-                        list.push(id.clone());
-                    }
-                }
+        for sp_id in subpacks_cfg.matching_subpack_ids(&match_row) {
+            if let Some(list) = memberships.get_mut(&sp_id) {
+                list.push(id.clone());
             }
         }
     }

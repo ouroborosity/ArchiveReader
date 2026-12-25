@@ -1,0 +1,115 @@
+# Golden classification regression cases for ArchiveReader.
+#
+# Every resolved misclassification report should be added here so future edits
+# to `packs.toml`, `subpacks.toml`, or `classify.rs` can never re-break it.
+#
+# Run against your staging database:
+#   cargo run -p archive-builder -- verify-golden
+#
+# Fields per [[cases]]:
+#   series_id             (required) Canonical series.id in catalog-staging.db
+#   note                  (optional) Why this case is pinned / linked issue #
+#   expected_content_type (optional) Expected base pack in packs.toml
+#   expected_subpacks     (optional) Subpacks from subpacks.toml that MUST match
+#   forbidden_subpacks    (optional) Subpacks from subpacks.toml that MUST NOT match
+
+[[cases]]
+series_id = "byte"
+note = "Anchor case: classic microcomputer magazine must not spill into music-audio"
+expected_content_type = "magazines"
+expected_subpacks = ["computers"]
+forbidden_subpacks = ["music-audio", "pulps", "comics", "movies-tv"]
+
+[[cases]]
+series_id = "electronic-gaming-monthly"
+note = "Anchor case: classic console video game magazine must not spill into history-culture"
+expected_content_type = "magazines"
+expected_subpacks = ["gaming"]
+forbidden_subpacks = ["history-culture", "pulps", "cars-aviation"]
+
+[[cases]]
+series_id = "time"
+note = "Report #5: Time magazine belongs in news-politics, never gaming"
+expected_content_type = "magazines"
+expected_subpacks = ["news-politics"]
+forbidden_subpacks = ["gaming", "computers", "lifestyle"]
+
+[[cases]]
+series_id = "general"
+note = "Report #6: The Avalon Hill General tabletop wargaming magazine stays in gaming"
+expected_content_type = "magazines"
+expected_subpacks = ["gaming"]
+forbidden_subpacks = ["pulps", "comics"]
+
+[[cases]]
+series_id = "mushoku-tensei"
+note = "Report #2: manga_novels prose light novels are classified as books and excluded from comics"
+expected_content_type = "books"
+expected_subpacks = []
+forbidden_subpacks = ["comics", "uncategorized"]
+
+[[cases]]
+series_id = "forbidden-worlds"
+note = "Report #3: classic horror/fantasy comic series belongs in comics"
+expected_content_type = "comics"
+expected_subpacks = ["comics"]
+forbidden_subpacks = ["uncategorized"]
+
+[[cases]]
+series_id = "issue"
+note = "Report #1: generic 'issue' parser bucket must never be exported into any catalog"
+expected_subpacks = []
+forbidden_subpacks = ["comics", "zines", "newsletters", "uncategorized"]
+
+[[cases]]
+series_id = "uncategorized"
+note = "Report #4: catch-all 'uncategorized' non-Latin bucket must never be exported into any catalog"
+expected_subpacks = []
+forbidden_subpacks = ["computers", "gaming", "scientific", "uncategorized"]
+
+[[cases]]
+series_id = "boletin-oficial-de-la-republica-argentina"
+note = "Guard: official gazettes in IA newsmagazines must stay excluded as newspapers"
+expected_content_type = "newspapers"
+expected_subpacks = []
+forbidden_subpacks = ["news-politics", "uncategorized"]
+
+[[cases]]
+series_id = "diario-oficial-uruguay"
+note = "Guard: official gazettes in IA newsmagazines must stay excluded as newspapers"
+expected_content_type = "newspapers"
+expected_subpacks = []
+forbidden_subpacks = ["news-politics", "uncategorized"]
+
+[[cases]]
+series_id = "mit-technology-review"
+note = "Guard: MIT Technology Review stays in computers even when also in newsmagazines"
+expected_content_type = "magazines"
+expected_subpacks = ["computers"]
+
+[[cases]]
+series_id = "scientific-american"
+note = "Guard: Scientific American stays in scientific without cars-aviation/music-audio spillover"
+expected_content_type = "magazines"
+expected_subpacks = ["scientific"]
+forbidden_subpacks = ["cars-aviation", "music-audio"]
+
+[[cases]]
+series_id = "house-and-garden"
+note = "Guard: House & Garden lands in lifestyle via garden keyword"
+expected_content_type = "magazines"
+expected_subpacks = ["lifestyle"]
+
+[[cases]]
+series_id = "macleans"
+note = "Guard: Macleans Magazine rescued from uncategorized into news-politics"
+expected_content_type = "magazines"
+expected_subpacks = ["news-politics"]
+forbidden_subpacks = ["uncategorized"]
+
+[[cases]]
+series_id = "dragon"
+note = "Guard: Dragon Magazine (sparsely tagged tabletop RPG run) stays in gaming"
+expected_content_type = "magazines"
+expected_subpacks = ["gaming"]
+forbidden_subpacks = ["arts-design", "uncategorized"]

@@ -125,6 +125,18 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/catalog/settings", put(catalog::catalog_settings_put))
         .route("/api/catalog/check", post(catalog::catalog_check))
         .route("/api/catalog/update", post(catalog::catalog_update))
+        .route(
+            "/api/catalog/reports",
+            get(catalog::catalog_reports_list).post(catalog::catalog_reports_create),
+        )
+        .route(
+            "/api/catalog/reports/flush",
+            post(catalog::catalog_reports_flush),
+        )
+        .route(
+            "/api/catalog/reports/{id}",
+            delete(catalog::catalog_reports_delete),
+        )
         .route("/api/reading/recent", get(reader::reading_recent))
         .route(
             "/api/reading/{identifier}",
@@ -460,6 +472,103 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(bad_host.status(), StatusCode::FORBIDDEN);
+
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[tokio::test]
+    async fn catalog_reports_crud_mirrors_jsonl_and_validates_endpoint() {
+        let base_dir = std::env::temp_dir().join(format!(
+            "ar_api_reports_{}_{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let paths = AppPaths::from_data_dir(base_dir.clone());
+        paths.ensure_dirs().unwrap();
+        create_v3_pack_db(
+            &paths.pack_db_path("computers").unwrap(),
+            "computers",
+            "Computers & Tech",
+            r#"["Computers & Tech","General"]"#,
+            true,
+            "INSERT INTO series (id, name, sort_name, content_type, categories, tags, issue_count, updated_at)
+             VALUES ('wrong-mag', 'Wrong Mag', 'wrong mag', 'magazines', 'Computers & Tech', 'computers, art', 5, 0);
+             INSERT INTO series_categories (series_id, category) VALUES ('wrong-mag', 'Computers & Tech');",
+        );
+
+        let app = build_router(test_state(paths.clone()));
+
+        let create_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/catalog/reports")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"seriesId":"wrong-mag","reportedFromPack":"computers","suggestedPack":"arts-design","note":"Actually an art magazine"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(create_res.status(), StatusCode::OK);
+        let created: Value =
+            serde_json::from_slice(&create_res.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert_eq!(created["report"]["seriesId"], "wrong-mag");
+        assert_eq!(created["report"]["seriesName"], "Wrong Mag");
+        assert_eq!(created["report"]["suggestedPack"], "arts-design");
+        assert_eq!(created["report"]["status"], "pending");
+        let report_id = created["report"]["id"].as_i64().unwrap();
+
+        let jsonl = std::fs::read_to_string(paths.sorting_reports_jsonl_path()).unwrap();
+        assert!(jsonl.contains("\"seriesId\":\"wrong-mag\""));
+
+        let list_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/catalog/reports")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(list_res.status(), StatusCode::OK);
+        let listed: Value =
+            serde_json::from_slice(&list_res.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert_eq!(listed["pendingCount"], 1);
+        assert_eq!(listed["reportedSeriesIds"], json!(["wrong-mag"]));
+
+        let del_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/api/catalog/reports/{report_id}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(del_res.status(), StatusCode::OK);
+
+        let bad_ep = app
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/catalog/settings")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"reportEndpoint":"http://insecure.example/report"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_ep.status(), StatusCode::BAD_REQUEST);
 
         let _ = std::fs::remove_dir_all(&base_dir);
     }

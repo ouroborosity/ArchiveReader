@@ -212,8 +212,12 @@ fn collection_default_tag(col: &str) -> Option<&'static str> {
         "computermagazines" | "folkscanomy_computer" | "retrocomputing" => Some("computers"),
         "folkscanomy_electronics" => Some("electronics"),
         "folkscanomy_science" => Some("science"),
-        "videogames" => Some("video games"),
-        "cinemamagazinesmisc" => Some("cinema"),
+        "videogames" | "gamemagazines" | "videogamemagazines" => Some("video games"),
+        "cinemamagazines" | "cinemamagazinesmisc" => Some("cinema"),
+        "newsmagazines" => Some("news"),
+        "politicalmagazines" | "politicalmagazinesmisc" => Some("politics"),
+        "artmagazines" => Some("art"),
+        "lifestylemagazines" | "lifestylemagazines_misc" | "travelmagazines" => Some("lifestyle"),
         "pulpmagazinearchive" => Some("pulp fiction"),
         "comics" | "comics_inbox" => Some("comics"),
         "zines" | "fanzines" => Some("zines"),
@@ -221,6 +225,40 @@ fn collection_default_tag(col: &str) -> Option<&'static str> {
         "catalogs" | "trade_catalogs" | "mail_order_catalogs" | "seed_catalogs" => Some("catalogs"),
         "newspapers" | "pub_newspapers" => Some("newspapers"),
         _ => None,
+    }
+}
+
+/// Maps curated Internet Archive genre collections to `(weight, target_categories)`
+/// across packs so existing staged catalogs benefit immediately on reclassify.
+/// Broad collections (`newsmagazines`, `travelmagazines`, `lifestylemagazines`) get a
+/// moderate weight so title/tag signals (e.g. "Technology" in MIT Technology Review)
+/// remain strong alongside them.
+fn collection_categories(col_lower: &str) -> (f64, &'static [&'static str]) {
+    match col_lower {
+        "computermagazines" | "folkscanomy_computer" | "retrocomputing" => (
+            10.0,
+            &[
+                "Computers & Tech",
+                "Computing & User Groups",
+                "Computers & Software",
+            ],
+        ),
+        "gamemagazines" | "videogamemagazines" | "videogames" => {
+            (10.0, &["Video Games", "Gaming & Tech"])
+        }
+        "folkscanomy_science" => (10.0, &["Science & Nature", "Science & Academic"]),
+        "folkscanomy_electronics" => (10.0, &["Electronics & Radio", "Electronics & Audio"]),
+        "cinemamagazines" | "cinemamagazinesmisc" => (10.0, &["Movies & TV"]),
+        "artmagazines" => (10.0, &["Art & Design", "Art & Comics", "Arts & Culture"]),
+        "politicalmagazines" | "politicalmagazinesmisc" => {
+            (10.0, &["News & Politics", "Politics & Activism"])
+        }
+        "newsmagazines" => (6.0, &["News & Politics"]),
+        "lifestylemagazines" | "lifestylemagazines_misc" | "travelmagazines" => {
+            (6.0, &["Lifestyle & Hobbies"])
+        }
+        "manga_library" => (10.0, &["Manga & International"]),
+        _ => (0.0, &[]),
     }
 }
 
@@ -343,6 +381,7 @@ pub struct SeriesClassificationInput {
     pub sample_titles: Vec<String>,
     pub sample_descriptions: Vec<String>,
     pub issue_count: usize,
+    pub tagged_issue_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -358,6 +397,15 @@ pub struct PackScoreBreakdown {
     pub hits: Vec<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CategoryScoreBreakdown {
+    pub category: String,
+    pub score: f64,
+    pub selected: bool,
+    pub hits: Vec<String>,
+}
+
 fn collection_weight(col_lower: &str) -> f64 {
     match col_lower {
         "magazine_rack" | "magazine_rack_misc" | "magazines" => 2.5,
@@ -365,7 +413,8 @@ fn collection_weight(col_lower: &str) -> f64 {
         | "folkscanomy_electronics"
         | "folkscanomy_science"
         | "computermagazines"
-        | "cinemamagazinesmisc" => 4.0,
+        | "cinemamagazinesmisc"
+        | "newsmagazines" => 4.0,
         // Curated genre-specific IA magazine collections are strong, reliable signals
         // and should outweigh noisy umbrella uploads like `zines_inbox` or `newsletters`.
         "cinemamagazines"
@@ -382,6 +431,7 @@ fn collection_weight(col_lower: &str) -> f64 {
         | "kidmagazines"
         | "travelmagazines"
         | "artmagazines" => 11.0,
+        "manga_novels" => 14.0,
         "pulpmagazinearchive"
         | "pulps"
         | "comics"
@@ -492,11 +542,16 @@ impl CompiledPacksConfig {
 }
 
 /// Classifies a series using precompiled rules and returns
-/// `(winning_pack_id, categories, sorted_pack_breakdowns)`.
-pub fn classify_series_detailed_compiled(
+/// `(winning_pack_id, categories, sorted_pack_breakdowns, category_breakdowns)`.
+pub fn classify_series_full_compiled(
     input: &SeriesClassificationInput,
     compiled: &CompiledPacksConfig,
-) -> (String, Vec<String>, Vec<PackScoreBreakdown>) {
+) -> (
+    String,
+    Vec<String>,
+    Vec<PackScoreBreakdown>,
+    Vec<CategoryScoreBreakdown>,
+) {
     let name_norm = fold_diacritics(&input.series_name);
     let titles_norm: Vec<String> = input
         .sample_titles
@@ -703,19 +758,41 @@ pub fn classify_series_detailed_compiled(
             "magazines".to_string(),
             vec!["General".to_string()],
             breakdowns,
+            Vec::new(),
         );
     };
 
-    let titles_joined = titles_norm.join(" ");
-    let descs_joined = descs_norm.join(" ");
-    let categories = classify_categories_compiled(
+    let tag_denom = if input.tagged_issue_count > 0 {
+        input.tagged_issue_count
+    } else {
+        input.issue_count
+    };
+    let (categories, category_breakdowns) = classify_categories_detailed_compiled(
+        &input.collections,
         &folded_tags,
+        input.issue_count,
+        tag_denom,
         winner,
         &name_norm,
-        &titles_joined,
-        &descs_joined,
+        &titles_norm,
+        &descs_norm,
     );
-    (winner.id.clone(), categories, breakdowns)
+    (
+        winner.id.clone(),
+        categories,
+        breakdowns,
+        category_breakdowns,
+    )
+}
+
+/// Classifies a series using precompiled rules and returns
+/// `(winning_pack_id, categories, sorted_pack_breakdowns)`.
+pub fn classify_series_detailed_compiled(
+    input: &SeriesClassificationInput,
+    compiled: &CompiledPacksConfig,
+) -> (String, Vec<String>, Vec<PackScoreBreakdown>) {
+    let (pack_id, categories, breakdowns, _) = classify_series_full_compiled(input, compiled);
+    (pack_id, categories, breakdowns)
 }
 
 /// Classifies a series and returns `(winning_pack_id, categories, sorted_pack_breakdowns)`.
@@ -747,32 +824,92 @@ pub fn classify_series(
     classify_series_compiled(input, &compiled)
 }
 
-fn classify_categories_compiled(
+#[allow(clippy::too_many_arguments)]
+fn classify_categories_detailed_compiled(
+    collections: &HashMap<String, usize>,
     folded_tags: &HashMap<String, usize>,
+    issue_count: usize,
+    tag_denom: usize,
     pack: &CompiledPack,
     name_norm: &str,
-    titles_norm: &str,
-    desc_norm: &str,
-) -> Vec<String> {
-    let mut scores: Vec<(&str, f64)> = Vec::new();
+    titles_norm: &[String],
+    descs_norm: &[String],
+) -> (Vec<String>, Vec<CategoryScoreBreakdown>) {
+    let mut scores: Vec<(&str, f64, Vec<String>)> = Vec::new();
+    let title_denom = titles_norm.len().max(1) as f64;
+    let desc_denom = descs_norm.len().max(1) as f64;
 
     for (cat, keywords) in &pack.category_rules {
         let mut score = 0.0f64;
+        let mut hits: Vec<String> = Vec::new();
+
+        for (col_lower, &cnt) in collections {
+            let (col_weight, target_cats) = collection_categories(col_lower);
+            if col_weight > 0.0 && target_cats.iter().any(|c| c.eq_ignore_ascii_case(cat)) {
+                let mult = ratio_multiplier(cnt, issue_count);
+                if mult > 0.0 {
+                    let add = col_weight * mult;
+                    score += add;
+                    hits.push(format!(
+                        "col:{col_lower}({cnt}/{},+{add:.2})",
+                        issue_count.max(1)
+                    ));
+                }
+            }
+        }
+
         for kw_norm in keywords {
             if let Some(&cnt) = folded_tags.get(kw_norm) {
-                score += 4.0 + (cnt.min(10) as f64) * 0.5;
+                let mult = ratio_multiplier(cnt, tag_denom);
+                if mult > 0.0 {
+                    let add = 9.0 * mult;
+                    score += add;
+                    hits.push(format!(
+                        "tag:{kw_norm}({cnt}/{},+{add:.2})",
+                        tag_denom.max(1)
+                    ));
+                }
             }
             if contains_term(name_norm, kw_norm) {
-                score += 3.5;
-            } else if contains_term(titles_norm, kw_norm) {
-                score += 1.5;
+                score += 5.5;
+                hits.push(format!("name:{kw_norm}(+5.5)"));
+            } else if !titles_norm.is_empty() {
+                let matched = titles_norm
+                    .iter()
+                    .filter(|t| contains_term(t, kw_norm))
+                    .count();
+                if matched > 0 {
+                    let frac = matched as f64 / title_denom;
+                    if titles_norm.len() < 3 || frac >= 0.25 {
+                        let add = 2.5 * frac;
+                        score += add;
+                        hits.push(format!(
+                            "title:{kw_norm}({matched}/{},+{add:.2})",
+                            titles_norm.len()
+                        ));
+                    }
+                }
             }
-            if !desc_norm.is_empty() && contains_term(desc_norm, kw_norm) {
-                score += 1.0;
+            if !descs_norm.is_empty() {
+                let matched = descs_norm
+                    .iter()
+                    .filter(|d| contains_term(d, kw_norm))
+                    .count();
+                if matched > 0 {
+                    let frac = matched as f64 / desc_denom;
+                    if descs_norm.len() < 3 || frac >= 0.25 {
+                        let add = 1.5 * frac;
+                        score += add;
+                        hits.push(format!(
+                            "desc:{kw_norm}({matched}/{},+{add:.2})",
+                            descs_norm.len()
+                        ));
+                    }
+                }
             }
         }
         if score > 0.0 {
-            scores.push((cat.as_str(), score));
+            scores.push((cat.as_str(), score, hits));
         }
     }
 
@@ -782,16 +919,32 @@ fn classify_categories_compiled(
             .then_with(|| a.0.cmp(b.0))
     });
 
-    let picked: Vec<String> = scores
-        .into_iter()
-        .take(3)
-        .map(|(cat, _)| cat.to_string())
-        .collect();
+    let top_score = scores.first().map(|s| s.1).unwrap_or(0.0);
+    let mut picked: Vec<String> = Vec::new();
+    let mut breakdowns: Vec<CategoryScoreBreakdown> = Vec::with_capacity(scores.len());
+    for (idx, (cat, score, hits)) in scores.into_iter().enumerate() {
+        let selected = if idx == 0 {
+            score >= 1.5
+        } else if idx < 3 {
+            score >= 3.0 && score >= top_score * 0.35
+        } else {
+            false
+        };
+        if selected {
+            picked.push(cat.to_string());
+        }
+        breakdowns.push(CategoryScoreBreakdown {
+            category: cat.to_string(),
+            score: (score * 100.0).round() / 100.0,
+            selected,
+            hits,
+        });
+    }
 
     if picked.is_empty() {
-        vec!["General".to_string()]
+        (vec!["General".to_string()], breakdowns)
     } else {
-        picked
+        (picked, breakdowns)
     }
 }
 
@@ -969,5 +1122,47 @@ mod tests {
         assert_eq!(breakdown[0].pack_id, "pulps");
         assert!(breakdown[0].collection_score > 0.0);
         assert!(!breakdown[0].hits.is_empty());
+    }
+
+    #[test]
+    fn suppresses_stray_category_tags_and_excludes_manga_novels() {
+        let cfg = PacksConfig::load_default().unwrap();
+
+        let time_like = SeriesClassificationInput {
+            series_name: "Time".into(),
+            collections: HashMap::from([
+                ("magazine_rack".into(), 2000),
+                ("newsmagazines".into(), 1990),
+            ]),
+            tags: HashMap::from([
+                ("news".into(), 42),
+                ("video games".into(), 4),
+                ("nintendo".into(), 2),
+                ("gaming".into(), 1),
+            ]),
+            sample_titles: vec!["Time Magazine 1999".into()],
+            issue_count: 2000,
+            tagged_issue_count: 400,
+            ..Default::default()
+        };
+        let (pack, cats) = classify_series(&time_like, &cfg);
+        assert_eq!(pack, "magazines");
+        assert!(cats.contains(&"News & Politics".to_string()));
+        assert!(!cats.contains(&"Video Games".to_string()));
+
+        let light_novel = SeriesClassificationInput {
+            series_name: "Mushoku Tensei".into(),
+            collections: HashMap::from([
+                ("comics".into(), 154),
+                ("manga_library".into(), 154),
+                ("manga_novels".into(), 152),
+            ]),
+            tags: HashMap::from([("comics".into(), 154)]),
+            sample_titles: vec!["Mushoku Tensei - Volume 01 [Baka-Tsuki]".into()],
+            issue_count: 154,
+            tagged_issue_count: 154,
+            ..Default::default()
+        };
+        assert_eq!(classify_series(&light_novel, &cfg).0, "books");
     }
 }

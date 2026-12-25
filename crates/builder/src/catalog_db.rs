@@ -7,7 +7,7 @@ use crate::parser::parse_ia_item;
 use archive_core::paths::AppPaths;
 use archive_core::types::{IssueRow, ParsedIssue, RawIAItem};
 use regex::Regex;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, params_from_iter, types::Value, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -752,7 +752,7 @@ impl CatalogDb {
         Ok(())
     }
 
-    fn collect_classification_inputs(
+    pub(crate) fn collect_classification_inputs(
         &self,
         only_series_id: Option<&str>,
     ) -> rusqlite::Result<Vec<(String, SeriesClassificationInput)>> {
@@ -829,11 +829,16 @@ impl CatalogDb {
                     }
                 }
                 if let Some(tags_str) = tags_opt {
+                    let mut had_tag = false;
                     for t in tags_str.split(',') {
                         let lt = t.trim().to_lowercase();
                         if !lt.is_empty() {
                             *entry.tags.entry(lt).or_insert(0) += 1;
+                            had_tag = true;
                         }
+                    }
+                    if had_tag {
+                        entry.tagged_issue_count += 1;
                     }
                 }
                 if entry.sample_titles.len() < 20 {
@@ -862,6 +867,117 @@ impl CatalogDb {
         }
 
         Ok(inputs.into_iter().collect())
+    }
+
+    /// Bounded batch lookup of classification inputs for specific series IDs (chunked <= 500 params).
+    pub(crate) fn collect_classification_inputs_for_ids(
+        &self,
+        series_ids: &[String],
+    ) -> rusqlite::Result<HashMap<String, SeriesClassificationInput>> {
+        let mut inputs: HashMap<String, SeriesClassificationInput> =
+            HashMap::with_capacity(series_ids.len());
+        if series_ids.is_empty() {
+            return Ok(inputs);
+        }
+
+        for chunk in series_ids.chunks(500) {
+            let placeholders = vec!["?"; chunk.len()].join(", ");
+            let sql =
+                format!("SELECT id, name, ia_collection FROM series WHERE id IN ({placeholders})");
+            let mut stmt = self.conn.prepare(&sql)?;
+            let qparams: Vec<Value> = chunk.iter().cloned().map(Value::from).collect();
+            let rows = stmt.query_map(params_from_iter(qparams), |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                ))
+            })?;
+            for row in rows {
+                let (id, name, ia_col) = row?;
+                let mut collections = HashMap::new();
+                if let Some(col) = ia_col {
+                    let c = col.to_lowercase();
+                    if !c.is_empty() {
+                        *collections.entry(c).or_insert(0) += 1;
+                    }
+                }
+                inputs.insert(
+                    id,
+                    SeriesClassificationInput {
+                        series_name: name,
+                        collections,
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+
+        if inputs.is_empty() {
+            return Ok(inputs);
+        }
+
+        let found_ids: Vec<String> = inputs.keys().cloned().collect();
+        for chunk in found_ids.chunks(500) {
+            let placeholders = vec!["?"; chunk.len()].join(", ");
+            let sql = format!(
+                "SELECT series_id, title, collections_json, tags, description
+                 FROM issues
+                 WHERE series_id IN ({placeholders})
+                 ORDER BY is_special ASC, downloads DESC, identifier ASC"
+            );
+            let mut stmt = self.conn.prepare(&sql)?;
+            let qparams: Vec<Value> = chunk.iter().cloned().map(Value::from).collect();
+            let rows = stmt.query_map(params_from_iter(qparams), |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                ))
+            })?;
+            for row in rows {
+                let (series_id, title, cols_json, tags_opt, desc_opt) = row?;
+                let Some(entry) = inputs.get_mut(&series_id) else {
+                    continue;
+                };
+                entry.issue_count += 1;
+                if let Ok(cols) = serde_json::from_str::<Vec<String>>(&cols_json) {
+                    for c in cols {
+                        let lc = c.to_lowercase();
+                        if !lc.is_empty() {
+                            *entry.collections.entry(lc).or_insert(0) += 1;
+                        }
+                    }
+                }
+                if let Some(tags_str) = tags_opt {
+                    let mut had_tag = false;
+                    for t in tags_str.split(',') {
+                        let lt = t.trim().to_lowercase();
+                        if !lt.is_empty() {
+                            *entry.tags.entry(lt).or_insert(0) += 1;
+                            had_tag = true;
+                        }
+                    }
+                    if had_tag {
+                        entry.tagged_issue_count += 1;
+                    }
+                }
+                if entry.sample_titles.len() < 20 {
+                    entry.sample_titles.push(title);
+                }
+                if entry.sample_descriptions.len() < 8 {
+                    if let Some(desc) = desc_opt {
+                        if !desc.is_empty() {
+                            entry.sample_descriptions.push(desc);
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(inputs)
     }
 
     pub fn reclassify_all_series(
@@ -1599,7 +1715,7 @@ impl CatalogDb {
             "SELECT COUNT(*) FROM issues i
              LEFT JOIN series s ON s.id = i.series_id
              WHERE i.identifier NOT LIKE '%/%'
-               AND COALESCE(s.content_type, '') != 'newspapers'
+               AND COALESCE(s.content_type, '') NOT IN ('newspapers', 'books')
                AND NOT EXISTS (SELECT 1 FROM unpacked_packs u WHERE u.identifier = i.identifier)",
             [],
             |r| r.get(0),
@@ -1649,7 +1765,7 @@ impl CatalogDb {
              FROM issues i
              LEFT JOIN series s ON s.id = i.series_id
              WHERE i.identifier NOT LIKE '%/%'
-               AND COALESCE(s.content_type, '') != 'newspapers'
+               AND COALESCE(s.content_type, '') NOT IN ('newspapers', 'books')
                {checked_clause}
              ORDER BY i.downloads DESC
              {limit_clause}"

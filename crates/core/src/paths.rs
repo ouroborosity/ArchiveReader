@@ -47,6 +47,10 @@ impl AppPaths {
         self.data_dir.join("catalog-staging.db")
     }
 
+    pub fn sorting_reports_jsonl_path(&self) -> PathBuf {
+        self.data_dir.join("sorting-reports.jsonl")
+    }
+
     pub fn ensure_dirs(&self) -> std::io::Result<()> {
         for dir in [
             &self.data_dir,

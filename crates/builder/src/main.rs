@@ -5,6 +5,7 @@ mod packs_config;
 mod parser;
 mod scrape;
 mod subpacks_config;
+mod triage;
 mod unpack;
 
 use archive_core::packs::validate_pack_id;
@@ -104,6 +105,30 @@ enum Command {
         #[arg(long, default_value_t = 25, value_name = "N")]
         limit: usize,
     },
+    /// Diagnose reported misclassified series with full pack/category hit breakdowns
+    TriageReports {
+        /// Path to a JSONL or JSON array of sorting reports (defaults to data/sorting-reports.jsonl)
+        #[arg(long, value_name = "PATH")]
+        file: Option<PathBuf>,
+        /// Explicit series IDs to inspect (may be passed multiple times)
+        #[arg(long, value_name = "ID")]
+        series: Vec<String>,
+    },
+    /// Preview whole-catalog subpack additions/removals against stored staging classifications
+    ClassifyDiff {
+        /// Filter changes to series entering or leaving this subpack ID
+        #[arg(long, value_name = "ID")]
+        pack: Option<String>,
+        /// Maximum number of changed series to print
+        #[arg(long, default_value_t = 40, value_name = "N")]
+        limit: usize,
+    },
+    /// Verify golden classification regression cases against the staging database
+    VerifyGolden {
+        /// Optional custom path to a golden TOML file (defaults to crates/builder/classification_golden.toml)
+        #[arg(long, value_name = "PATH")]
+        file: Option<PathBuf>,
+    },
     /// Report candidate straggler series merges above a minimum score
     MergeReport {
         /// Minimum score threshold for proposed merges
@@ -162,6 +187,7 @@ async fn main() {
         Command::Sync { pack, .. }
         | Command::Backfill { pack }
         | Command::ClassifyAudit { pack, .. }
+        | Command::ClassifyDiff { pack, .. }
         | Command::Export { pack, .. } => pack.clone(),
         _ => None,
     };
@@ -279,6 +305,63 @@ async fn main() {
                 std::process::exit(1);
             }
         },
+        Command::TriageReports { file, series } => {
+            let subpacks_cfg = match SubpacksConfig::load_default() {
+                Ok(cfg) => cfg,
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                }
+            };
+            match triage::triage_reports(&db, &packs_cfg, &subpacks_cfg, file.as_deref(), &series) {
+                Ok(report) => {
+                    println!("{}", serde_json::to_string_pretty(&report).unwrap());
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        Command::ClassifyDiff { pack, limit } => {
+            let subpacks_cfg = match SubpacksConfig::load_default() {
+                Ok(cfg) => cfg,
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                }
+            };
+            match triage::classify_diff(&db, &packs_cfg, &subpacks_cfg, pack.as_deref(), limit) {
+                Ok(diff) => {
+                    println!("{}", serde_json::to_string_pretty(&diff).unwrap());
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        Command::VerifyGolden { file } => {
+            let subpacks_cfg = match SubpacksConfig::load_default() {
+                Ok(cfg) => cfg,
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                }
+            };
+            match triage::verify_golden(&db, &packs_cfg, &subpacks_cfg, file.as_deref()) {
+                Ok(out) => {
+                    println!("{}", serde_json::to_string_pretty(&out).unwrap());
+                    if out.failed > 0 || out.missing > 0 {
+                        std::process::exit(1);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                }
+            }
+        }
         Command::MergeReport { min_score, limit } => match db.propose_straggler_merges(min_score) {
             Ok(mut proposals) => {
                 let total = proposals.len();

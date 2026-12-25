@@ -1,7 +1,7 @@
 use archive_core::paths::AppPaths;
 use archive_core::types::{ReadingProgressRow, WikiFacts};
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard};
 
@@ -70,6 +70,37 @@ pub struct SmartShelfRow {
     pub sort: String,
     pub filters_json: String,
     pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SortingReportRow {
+    pub id: i64,
+    pub series_id: String,
+    pub series_name: String,
+    pub reported_from_pack: Option<String>,
+    pub suggested_pack: Option<String>,
+    pub current_content_type: Option<String>,
+    pub current_categories: Option<String>,
+    pub current_tags: Option<String>,
+    pub note: Option<String>,
+    pub status: String,
+    pub issue_url: Option<String>,
+    pub last_error: Option<String>,
+    pub created_at: i64,
+    pub sent_at: Option<i64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewSortingReport {
+    pub series_id: String,
+    pub series_name: String,
+    pub reported_from_pack: Option<String>,
+    pub suggested_pack: Option<String>,
+    pub current_content_type: Option<String>,
+    pub current_categories: Option<String>,
+    pub current_tags: Option<String>,
+    pub note: Option<String>,
 }
 
 pub struct UserDb {
@@ -179,7 +210,26 @@ impl UserDb {
                sort TEXT NOT NULL DEFAULT 'popular',
                filters_json TEXT NOT NULL DEFAULT '{}',
                created_at INTEGER NOT NULL
-             );",
+             );
+
+             CREATE TABLE IF NOT EXISTS sorting_reports (
+               id INTEGER PRIMARY KEY AUTOINCREMENT,
+               series_id TEXT NOT NULL,
+               series_name TEXT NOT NULL,
+               reported_from_pack TEXT,
+               suggested_pack TEXT,
+               current_content_type TEXT,
+               current_categories TEXT,
+               current_tags TEXT,
+               note TEXT,
+               status TEXT NOT NULL DEFAULT 'pending',
+               issue_url TEXT,
+               last_error TEXT,
+               created_at INTEGER NOT NULL,
+               sent_at INTEGER
+             );
+             CREATE INDEX IF NOT EXISTS idx_sorting_reports_series ON sorting_reports(series_id);
+             CREATE INDEX IF NOT EXISTS idx_sorting_reports_status ON sorting_reports(status, created_at DESC);",
         )?;
 
         // One-time migration of reading_progress from legacy archive.db if user.db is empty
@@ -779,6 +829,167 @@ impl UserDb {
             .map(|n| n > 0)
             .map_err(|e| format!("Failed to delete smart shelf: {e}"))
     }
+
+    pub fn insert_sorting_report(
+        &self,
+        input: &NewSortingReport,
+    ) -> Result<SortingReportRow, String> {
+        let created_at = now_ms();
+        let conn = lock_conn(&self.conn);
+        conn.execute(
+            "INSERT INTO sorting_reports (
+               series_id, series_name, reported_from_pack, suggested_pack,
+               current_content_type, current_categories, current_tags, note,
+               status, created_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)",
+            params![
+                input.series_id,
+                input.series_name,
+                input.reported_from_pack,
+                input.suggested_pack,
+                input.current_content_type,
+                input.current_categories,
+                input.current_tags,
+                input.note,
+                created_at
+            ],
+        )
+        .map_err(|e| format!("Failed to save sorting report: {e}"))?;
+        let id = conn.last_insert_rowid();
+        Ok(SortingReportRow {
+            id,
+            series_id: input.series_id.clone(),
+            series_name: input.series_name.clone(),
+            reported_from_pack: input.reported_from_pack.clone(),
+            suggested_pack: input.suggested_pack.clone(),
+            current_content_type: input.current_content_type.clone(),
+            current_categories: input.current_categories.clone(),
+            current_tags: input.current_tags.clone(),
+            note: input.note.clone(),
+            status: "pending".to_string(),
+            issue_url: None,
+            last_error: None,
+            created_at,
+            sent_at: None,
+        })
+    }
+
+    pub fn get_sorting_report(&self, id: i64) -> Option<SortingReportRow> {
+        let conn = lock_conn(&self.conn);
+        conn.query_row(
+            "SELECT id, series_id, series_name, reported_from_pack, suggested_pack,
+                    current_content_type, current_categories, current_tags, note,
+                    status, issue_url, last_error, created_at, sent_at
+             FROM sorting_reports WHERE id = ?",
+            [id],
+            row_to_sorting_report,
+        )
+        .optional()
+        .ok()
+        .flatten()
+    }
+
+    pub fn list_sorting_reports(&self, limit: usize) -> Vec<SortingReportRow> {
+        let conn = lock_conn(&self.conn);
+        let lim = limit.clamp(1, 500) as i64;
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT id, series_id, series_name, reported_from_pack, suggested_pack,
+                    current_content_type, current_categories, current_tags, note,
+                    status, issue_url, last_error, created_at, sent_at
+             FROM sorting_reports
+             ORDER BY created_at DESC, id DESC
+             LIMIT ?",
+        ) else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map([lim], row_to_sorting_report) else {
+            return Vec::new();
+        };
+        rows.filter_map(Result::ok).collect()
+    }
+
+    pub fn list_pending_sorting_reports(&self, limit: usize) -> Vec<SortingReportRow> {
+        let conn = lock_conn(&self.conn);
+        let lim = limit.clamp(1, 200) as i64;
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT id, series_id, series_name, reported_from_pack, suggested_pack,
+                    current_content_type, current_categories, current_tags, note,
+                    status, issue_url, last_error, created_at, sent_at
+             FROM sorting_reports
+             WHERE status != 'sent'
+             ORDER BY created_at ASC, id ASC
+             LIMIT ?",
+        ) else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map([lim], row_to_sorting_report) else {
+            return Vec::new();
+        };
+        rows.filter_map(Result::ok).collect()
+    }
+
+    pub fn list_reported_series_ids(&self) -> Vec<String> {
+        let conn = lock_conn(&self.conn);
+        let Ok(mut stmt) =
+            conn.prepare("SELECT DISTINCT series_id FROM sorting_reports ORDER BY series_id ASC")
+        else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) else {
+            return Vec::new();
+        };
+        rows.filter_map(Result::ok).collect()
+    }
+
+    pub fn mark_sorting_report_sent(&self, id: i64, issue_url: Option<&str>) -> Result<(), String> {
+        let conn = lock_conn(&self.conn);
+        conn.execute(
+            "UPDATE sorting_reports
+             SET status = 'sent', issue_url = ?, last_error = NULL, sent_at = ?
+             WHERE id = ?",
+            params![issue_url, now_ms(), id],
+        )
+        .map(|_| ())
+        .map_err(|e| format!("Failed to update sorting report status: {e}"))
+    }
+
+    pub fn mark_sorting_report_failed(&self, id: i64, error: &str) -> Result<(), String> {
+        let conn = lock_conn(&self.conn);
+        conn.execute(
+            "UPDATE sorting_reports
+             SET status = 'failed', last_error = ?
+             WHERE id = ?",
+            params![error, id],
+        )
+        .map(|_| ())
+        .map_err(|e| format!("Failed to record sorting report error: {e}"))
+    }
+
+    pub fn delete_sorting_report(&self, id: i64) -> Result<bool, String> {
+        let conn = lock_conn(&self.conn);
+        conn.execute("DELETE FROM sorting_reports WHERE id = ?", [id])
+            .map(|n| n > 0)
+            .map_err(|e| format!("Failed to delete sorting report: {e}"))
+    }
+}
+
+fn row_to_sorting_report(r: &rusqlite::Row<'_>) -> rusqlite::Result<SortingReportRow> {
+    Ok(SortingReportRow {
+        id: r.get(0)?,
+        series_id: r.get(1)?,
+        series_name: r.get(2)?,
+        reported_from_pack: r.get(3)?,
+        suggested_pack: r.get(4)?,
+        current_content_type: r.get(5)?,
+        current_categories: r.get(6)?,
+        current_tags: r.get(7)?,
+        note: r.get(8)?,
+        status: r.get(9)?,
+        issue_url: r.get(10)?,
+        last_error: r.get(11)?,
+        created_at: r.get(12)?,
+        sent_at: r.get(13)?,
+    })
 }
 
 #[cfg(test)]

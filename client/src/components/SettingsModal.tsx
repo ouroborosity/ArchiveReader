@@ -4,9 +4,11 @@ import {
   Clock,
   Database,
   Download,
+  Flag,
   HardDrive,
   Loader2,
   RefreshCw,
+  Send,
   Settings,
   Trash2,
   X,
@@ -94,6 +96,12 @@ export function SettingsModal({
   const [packsList, setPacksList] = useState<CatalogPackEntry[]>([]);
   const [loadingPacks, setLoadingPacks] = useState(false);
   const [remoteError, setRemoteError] = useState<string | null>(null);
+  const [reportEndpointInput, setReportEndpointInput] = useState('');
+  const [savedReportEndpoint, setSavedReportEndpoint] = useState('');
+  const [pendingReportCount, setPendingReportCount] = useState(0);
+  const [sentReportCount, setSentReportCount] = useState(0);
+  const [savingEndpoint, setSavingEndpoint] = useState(false);
+  const [flushingReports, setFlushingReports] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -177,12 +185,81 @@ export function SettingsModal({
     }
   }, []);
 
+  const refreshReportsMeta = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const res = await api.getCatalogReports(signal);
+      if (signal?.aborted) return;
+      setReportEndpointInput(res.endpoint);
+      setSavedReportEndpoint(res.endpoint);
+      setPendingReportCount(res.pendingCount);
+      setSentReportCount(res.sentCount);
+    } catch {
+      // non-fatal
+    }
+  }, []);
+
   useEffect(() => {
     if (!open || activeTab !== 'catalog') return;
     const controller = new AbortController();
     void refreshPacks(true, controller.signal);
+    void refreshReportsMeta(controller.signal);
     return () => controller.abort();
-  }, [open, activeTab, refreshPacks]);
+  }, [open, activeTab, refreshPacks, refreshReportsMeta]);
+
+  const handleSaveReportEndpoint = async () => {
+    setSavingEndpoint(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const res = await api.updateCatalogSettings({ reportEndpoint: reportEndpointInput.trim() });
+      setSavedReportEndpoint(res.reportEndpoint);
+      setReportEndpointInput(res.reportEndpoint);
+      if (res.reportEndpoint && pendingReportCount > 0) {
+        const flushed = await api.flushCatalogReports();
+        await refreshReportsMeta();
+        setMessage(
+          flushed.sent > 0
+            ? `Saved report endpoint and sent ${flushed.sent} queued report(s).`
+            : 'Saved report endpoint.'
+        );
+      } else {
+        setMessage(
+          res.reportEndpoint
+            ? 'Saved sorting report endpoint.'
+            : 'Cleared sorting report endpoint (reports will stay local).'
+        );
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save report endpoint');
+    } finally {
+      setSavingEndpoint(false);
+    }
+  };
+
+  const handleFlushReports = async () => {
+    setFlushingReports(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const res = await api.flushCatalogReports();
+      await refreshReportsMeta();
+      if (!res.endpointConfigured) {
+        setError('Set a report endpoint URL first to send queued reports.');
+      } else if (res.sent > 0) {
+        setMessage(
+          `Sent ${res.sent} report(s)${res.failed > 0 ? `, ${res.failed} failed` : ''}.`
+        );
+      } else if (res.failed > 0) {
+        setError(`Failed to send ${res.failed} report(s). Check your endpoint URL or network.`);
+      } else {
+        setMessage('No pending reports to send.');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to send queued reports');
+    } finally {
+      setFlushingReports(false);
+    }
+  };
 
   const isBusy = updatingCatalog || busyPackAction !== null || wipingHistory;
 
@@ -668,6 +745,58 @@ export function SettingsModal({
                   })}
                 </div>
               )}
+            </div>
+
+            <div className="space-y-2.5 rounded-xl border border-zinc-800/80 bg-zinc-900/60 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Flag className="h-3.5 w-3.5 text-amber-400" />
+                  <h3 className="text-xs font-semibold tracking-wider text-zinc-300 uppercase">
+                    Catalog Sorting Reports
+                  </h3>
+                </div>
+                <span className="font-mono-code text-[11px] text-zinc-400">
+                  {sentReportCount} sent • {pendingReportCount} queued
+                </span>
+              </div>
+              <p className="text-[11px] leading-relaxed text-zinc-400">
+                Reports are always saved locally in{' '}
+                <code className="font-mono-code text-zinc-300">data/sorting-reports.jsonl</code>.
+                Add your Cloudflare Worker URL to auto-send them to GitHub Issues.
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="url"
+                  value={reportEndpointInput}
+                  onChange={(e) => setReportEndpointInput(e.target.value)}
+                  placeholder="https://archivereader-catalog-reports.<subdomain>.workers.dev/report"
+                  aria-label="Sorting report endpoint URL"
+                  className="min-w-0 flex-1 rounded-lg border border-zinc-800 bg-zinc-950/70 px-3 py-1.5 font-mono-code text-xs text-zinc-100 placeholder-zinc-600 focus:border-amber-500/50 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleSaveReportEndpoint()}
+                  disabled={savingEndpoint || reportEndpointInput.trim() === savedReportEndpoint}
+                  className="rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:border-amber-500/40 hover:text-amber-300 disabled:opacity-50"
+                >
+                  {savingEndpoint ? 'Saving...' : 'Save'}
+                </button>
+                {pendingReportCount > 0 && savedReportEndpoint && (
+                  <button
+                    type="button"
+                    onClick={() => void handleFlushReports()}
+                    disabled={flushingReports}
+                    className="flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-amber-400 disabled:opacity-50"
+                  >
+                    {flushingReports ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Send className="h-3.5 w-3.5" />
+                    )}
+                    Send Queued ({pendingReportCount})
+                  </button>
+                )}
+              </div>
             </div>
 
             <p className="text-xs text-zinc-500">

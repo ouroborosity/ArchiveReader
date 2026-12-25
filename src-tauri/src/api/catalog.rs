@@ -1,5 +1,7 @@
 use crate::api::AppState;
 use crate::catalog_updater::UpdaterError;
+use crate::services::sorting_reports::{self, SETTING_SORTING_REPORT_ENDPOINT};
+use crate::user_db::NewSortingReport;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
@@ -26,6 +28,20 @@ pub struct PacksQuery {
 #[serde(rename_all = "camelCase")]
 pub struct CatalogSettingsBody {
     manifest_url: Option<String>,
+    report_endpoint: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubmitCatalogReportBody {
+    series_id: String,
+    series_name: Option<String>,
+    reported_from_pack: Option<String>,
+    suggested_pack: Option<String>,
+    current_content_type: Option<String>,
+    current_categories: Option<String>,
+    current_tags: Option<String>,
+    note: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -211,12 +227,154 @@ pub async fn catalog_settings_put(
             );
         }
     }
+    if let Some(endpoint) = body.report_endpoint {
+        let validated = match sorting_reports::validate_report_endpoint(&endpoint) {
+            Ok(v) => v,
+            Err(err) => {
+                return (StatusCode::BAD_REQUEST, Json(json!({ "error": err })));
+            }
+        };
+        if let Err(err) = state
+            .user_db
+            .set_app_setting(SETTING_SORTING_REPORT_ENDPOINT, &validated)
+        {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": err })),
+            );
+        }
+    }
     (
         StatusCode::OK,
         Json(json!({
-            "manifestUrl": state.updater.get_configured_manifest_url(&state.user_db)
+            "manifestUrl": state.updater.get_configured_manifest_url(&state.user_db),
+            "reportEndpoint": sorting_reports::get_configured_report_endpoint(&state.user_db),
         })),
     )
+}
+
+fn trim_opt(val: Option<String>, max_len: usize) -> Option<String> {
+    val.map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(max_len).collect())
+}
+
+pub async fn catalog_reports_list(State(state): State<AppState>) -> Json<Value> {
+    let user_db = state.user_db.clone();
+    let val = tokio::task::spawn_blocking(move || {
+        let reports = user_db.list_sorting_reports(200);
+        let reported_series_ids = user_db.list_reported_series_ids();
+        let endpoint = sorting_reports::get_configured_report_endpoint(&user_db);
+        let pending_count = reports.iter().filter(|r| r.status != "sent").count();
+        let sent_count = reports.iter().filter(|r| r.status == "sent").count();
+        json!({
+            "endpoint": endpoint,
+            "endpointConfigured": !endpoint.is_empty(),
+            "reports": reports,
+            "reportedSeriesIds": reported_series_ids,
+            "pendingCount": pending_count,
+            "sentCount": sent_count,
+        })
+    })
+    .await
+    .unwrap_or_else(|_| json!({ "reports": [], "reportedSeriesIds": [] }));
+    Json(val)
+}
+
+pub async fn catalog_reports_create(
+    State(state): State<AppState>,
+    Json(body): Json<SubmitCatalogReportBody>,
+) -> (StatusCode, Json<Value>) {
+    let Some(series_id) = trim_opt(Some(body.series_id), 160) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "seriesId is required" })),
+        );
+    };
+
+    let catalog = state.catalog.clone();
+    let user_db = state.user_db.clone();
+    let lookup_id = series_id.clone();
+    let (catalog_series, catalog_version) = tokio::task::spawn_blocking(move || {
+        let series = catalog.get_series_by_id(&user_db, &lookup_id);
+        let info = catalog.get_catalog_info();
+        (series, info.version)
+    })
+    .await
+    .unwrap_or((None, None));
+
+    let series_name = trim_opt(body.series_name, 200)
+        .or_else(|| catalog_series.as_ref().map(|s| s.name.clone()))
+        .unwrap_or_else(|| series_id.clone());
+    let current_content_type = trim_opt(body.current_content_type, 64)
+        .or_else(|| catalog_series.as_ref().and_then(|s| s.content_type.clone()));
+    let current_categories = trim_opt(body.current_categories, 240)
+        .or_else(|| catalog_series.as_ref().and_then(|s| s.categories.clone()));
+    let current_tags = trim_opt(body.current_tags, 400)
+        .or_else(|| catalog_series.as_ref().and_then(|s| s.tags.clone()));
+
+    let input = NewSortingReport {
+        series_id,
+        series_name,
+        reported_from_pack: trim_opt(body.reported_from_pack, 48),
+        suggested_pack: trim_opt(body.suggested_pack, 48),
+        current_content_type,
+        current_categories,
+        current_tags,
+        note: trim_opt(body.note, 500),
+    };
+
+    match sorting_reports::submit_report(
+        &state.http_client,
+        &state.user_db,
+        &state.paths,
+        input,
+        catalog_version,
+    )
+    .await
+    {
+        Ok((report, endpoint_configured)) => (
+            StatusCode::OK,
+            Json(json!({
+                "report": report,
+                "endpointConfigured": endpoint_configured,
+            })),
+        ),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": err })),
+        ),
+    }
+}
+
+pub async fn catalog_reports_flush(State(state): State<AppState>) -> Json<Value> {
+    let catalog = state.catalog.clone();
+    let catalog_version = tokio::task::spawn_blocking(move || catalog.get_catalog_info().version)
+        .await
+        .ok()
+        .flatten();
+    let summary =
+        sorting_reports::flush_pending_reports(&state.http_client, &state.user_db, catalog_version)
+            .await;
+    Json(serde_json::to_value(summary).unwrap_or_else(|_| json!({})))
+}
+
+pub async fn catalog_reports_delete(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> (StatusCode, Json<Value>) {
+    let user_db = state.user_db.clone();
+    match tokio::task::spawn_blocking(move || user_db.delete_sorting_report(id)).await {
+        Ok(Ok(deleted)) => (StatusCode::OK, Json(json!({ "deleted": deleted }))),
+        Ok(Err(err)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": err })),
+        ),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": err.to_string() })),
+        ),
+    }
 }
 
 pub async fn catalog_check(

@@ -1,11 +1,13 @@
 use crate::classify::{
     clean_and_truncate_description, normalize_issue_tags, MAX_ISSUE_DESCRIPTION_CHARS,
 };
+use crate::subpacks_config::is_junk_bucket_series_id;
 use archive_core::language::normalize_language;
 use archive_core::types::{ParsedIssue, RawIAItem};
 use chrono::Datelike;
 use fancy_regex::Regex as FancyRegex;
 use regex::Regex;
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 use unicode_normalization::UnicodeNormalization;
@@ -72,6 +74,8 @@ static UMBRELLA_COLLECTIONS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| 
         "seed_catalogs",
         "newspapers",
         "pub_newspapers",
+        "newsmagazines",
+        "manga_novels",
     ])
 });
 
@@ -227,6 +231,7 @@ static MARKER_PATTERNS: LazyLock<Vec<(MarkerPattern, usize)>> = LazyLock::new(||
         (MarkerPattern::Fancy(FancyRegex::new(r"(?i)\b[vn]0*\d{1,4}(?:\s*[-/&]\s*[vn]?0*\d{1,4})?(?=\s*[-–—:(]|\s*$)").unwrap()), 2),
         (MarkerPattern::Std(Regex::new(r"(?i)\b(?:Vol(?:ume)?|Tomo|Tome|V)\.?\s*0*\d{1,4}\b").unwrap()), 2),
         (MarkerPattern::Fancy(FancyRegex::new(r"(?i)(?:\b(?:Issue|Iss|No|Nr|N[úu]mero|N[º°]|Heft|Number)\.?\s*[:#]?\s*|\bN\.\s*[:#]?\s*|\bN(?=\d)|#\s*)0*\d{1,4}\b").unwrap()), 2),
+        (MarkerPattern::Std(Regex::new(r"(?i)(?:№\s*|вып(?:уск)?\.?\s*)0*\d{1,4}").unwrap()), 2),
         (MarkerPattern::Std(Regex::new(r"\b(1[89]\d{2}|20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\b").unwrap()), 2),
         (MarkerPattern::Std(Regex::new(r"\b(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(1[89]\d{2}|20\d{2})\b").unwrap()), 2),
         (MarkerPattern::Std(Regex::new(&format!(r"(?i)\b({m})\.?\s*[\/-]\s*({m})\b")).unwrap()), 2),
@@ -365,6 +370,35 @@ pub fn slugify(text: &str) -> String {
         .replace(['\'', '’'], "");
     let dashed = NON_ALNUM_RE.replace_all(&lower, "-");
     let trimmed = EDGE_DASH_RE.replace_all(&dashed, "");
+
+    let has_non_ascii_alpha = text.chars().any(|c| c.is_alphabetic() && !c.is_ascii());
+    let ascii_alpha_count = trimmed.chars().filter(|c| c.is_ascii_alphabetic()).count();
+
+    if !trimmed.is_empty() && (!has_non_ascii_alpha || ascii_alpha_count >= 3) {
+        return trimmed.to_string();
+    }
+
+    if has_non_ascii_alpha {
+        let mut unicode_key = String::new();
+        let mut prev_dash = true;
+        for ch in text.nfc() {
+            if ch.is_alphanumeric() {
+                for lc in ch.to_lowercase() {
+                    unicode_key.push(lc);
+                }
+                prev_dash = false;
+            } else if !prev_dash {
+                unicode_key.push('-');
+                prev_dash = true;
+            }
+        }
+        let unicode_key = unicode_key.trim_matches('-');
+        if !unicode_key.is_empty() {
+            let hash = hex::encode(Sha256::digest(unicode_key.as_bytes()));
+            return format!("intl-{}", &hash[..12]);
+        }
+    }
+
     if trimmed.is_empty() {
         "uncategorized".to_string()
     } else {
@@ -768,17 +802,37 @@ pub fn parse_ia_item(item: &RawIAItem) -> ParsedIssue {
     let pub_month_end = title_month_end.filter(|&m| Some(m) != pub_month);
     let pub_day = title_day.or(if is_placeholder_jan1 { None } else { raw_day });
 
-    // 9. Publication-first series extraction
+    // 9. Publication-first series extraction (guarding against generic mega-buckets)
     let extracted = extract_publication_name(&title);
-    let (series_name, series_slug) =
-        if extracted.chars().count() >= 2 && !DIGITS_ONLY_RE.is_match(&extracted) {
-            let slug = compute_series_slug(&extracted);
-            (extracted, slug)
-        } else if let Some(ref col) = ia_collection {
-            (humanize_collection_id(col), slugify(col))
-        } else {
-            (title.clone(), compute_series_slug(&title))
-        };
+    let extracted_slug = if extracted.chars().count() >= 2 && !DIGITS_ONLY_RE.is_match(&extracted) {
+        Some(compute_series_slug(&extracted))
+    } else {
+        None
+    };
+
+    let (series_name, series_slug) = match extracted_slug {
+        Some(slug) if !is_junk_bucket_series_id(&slug) => (extracted, slug),
+        _ => {
+            let from_collection = ia_collection.as_ref().and_then(|col| {
+                let col_slug = slugify(col);
+                (!is_junk_bucket_series_id(&col_slug))
+                    .then(|| (humanize_collection_id(col), col_slug))
+            });
+            if let Some(pair) = from_collection {
+                pair
+            } else {
+                let id_title =
+                    normalize_title_for_parsing(&item.identifier.replace(['_', '-'], " "));
+                let id_name = extract_publication_name(&id_title);
+                let id_slug = compute_series_slug(&id_name);
+                if !is_junk_bucket_series_id(&id_slug) {
+                    (id_name, id_slug)
+                } else {
+                    (title.clone(), format!("item-{}", slugify(&item.identifier)))
+                }
+            }
+        }
+    };
 
     let raw_pub = as_string(item.publisher.as_ref()).trim().to_string();
     let publisher = if !raw_pub.is_empty() && raw_pub.chars().count() <= 60 {
@@ -1177,5 +1231,40 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(far_future.pub_year, None);
+    }
+
+    #[test]
+    fn slugs_non_latin_titles_deterministically_and_avoids_generic_buckets() {
+        let krok1 = parse_ia_item(&RawIAItem {
+            identifier: "krokodil-1980-01".into(),
+            title: Some(json!("«Крокодил» № 1 .")),
+            ..Default::default()
+        });
+        let krok10 = parse_ia_item(&RawIAItem {
+            identifier: "krokodil-1980-10".into(),
+            title: Some(json!("«Крокодил» № 10 .")),
+            ..Default::default()
+        });
+        assert!(krok1.series_slug.starts_with("intl-"));
+        assert_eq!(krok1.series_slug, krok10.series_slug);
+        assert_ne!(krok1.series_slug, "1");
+        assert_ne!(krok1.series_slug, "uncategorized");
+
+        let anom = parse_ia_item(&RawIAItem {
+            identifier: "anomaliya-1".into(),
+            title: Some(json!("Аномалия № 1")),
+            ..Default::default()
+        });
+        assert!(anom.series_slug.starts_with("intl-"));
+        assert_ne!(anom.series_slug, krok1.series_slug);
+
+        let generic_issue = parse_ia_item(&RawIAItem {
+            identifier: "nerdling-zine-01".into(),
+            title: Some(json!("ISSUE 1")),
+            collection: Some(json!(["magazine_rack", "comics"])),
+            ..Default::default()
+        });
+        assert_ne!(generic_issue.series_slug, "issue");
+        assert_eq!(generic_issue.series_slug, "nerdling-zine");
     }
 }

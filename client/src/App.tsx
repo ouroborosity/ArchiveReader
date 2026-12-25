@@ -164,6 +164,9 @@ export function App() {
         const update = await api.checkAppUpdate(false);
         setAppUpdate(update);
       })(),
+      (async () => {
+        await api.flushCatalogReports();
+      })(),
     ]);
   }, []);
 
@@ -357,6 +360,7 @@ export function App() {
             <SeriesPage
               seriesId={route.id}
               nameHint={route.nameHint}
+              reportedFromPack={homePack ?? null}
               showGaps={showGaps}
               onShowGapsChange={(next) => {
                 setShowGaps(next);

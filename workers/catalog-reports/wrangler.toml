@@ -1,0 +1,15 @@
+name = "archivereader-catalog-reports"
+main = "src/index.js"
+compatibility_date = "2025-01-01"
+
+[vars]
+GITHUB_OWNER = "ouroborosity"
+GITHUB_REPO = "ArchiveReader"
+REPORT_LABEL = "catalog-sorting"
+MAX_REPORTS_PER_WINDOW = "30"
+RATE_WINDOW_SECONDS = "600"
+
+# Set secrets via Wrangler (never commit tokens):
+#   wrangler secret put GITHUB_TOKEN
+# Optional shared client key (if set, ArchiveReader must send X-Report-Key):
+#   wrangler secret put REPORT_API_KEY

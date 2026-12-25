@@ -79,6 +79,40 @@ pub fn parse_series_categories(raw: Option<&str>) -> Vec<String> {
         .collect()
 }
 
+pub fn is_excluded_content_type(content_type: &str) -> bool {
+    content_type.eq_ignore_ascii_case("newspapers") || content_type.eq_ignore_ascii_case("books")
+}
+
+/// Returns true for unresolvable catch-all / generic parser bucket IDs that
+/// should never be exported as standalone magazines.
+pub fn is_junk_bucket_series_id(id: &str) -> bool {
+    let trimmed = id.trim();
+    if trimmed.is_empty() || trimmed.chars().all(|c| c.is_ascii_digit()) {
+        return true;
+    }
+    matches!(
+        trimmed,
+        "uncategorized"
+            | "issue"
+            | "volume"
+            | "vol"
+            | "number"
+            | "no"
+            | "part"
+            | "untitled"
+            | "misc"
+            | "comics"
+            | "magazine"
+            | "magazines"
+            | "newsletter"
+            | "newsletters"
+            | "zine"
+            | "zines"
+            | "catalog"
+            | "catalogs"
+    )
+}
+
 pub struct SeriesMatchRow<'a> {
     pub id: &'a str,
     pub content_type: &'a str,
@@ -117,7 +151,10 @@ impl SubpacksConfig {
 
     /// Returns true if a non-catch-all subpack matches the given series row.
     pub fn matches_non_catch_all(&self, sp: &SubpackConfig, row: &SeriesMatchRow<'_>) -> bool {
-        if sp.catch_all {
+        if sp.catch_all
+            || is_excluded_content_type(row.content_type)
+            || is_junk_bucket_series_id(row.id)
+        {
             return false;
         }
         let min_issues = sp.effective_min_issues(self.default_min_issues);
@@ -146,6 +183,33 @@ impl SubpacksConfig {
                 .iter()
                 .any(|mc| mc.eq_ignore_ascii_case(cat))
         })
+    }
+
+    /// Returns all subpack IDs that a series lands in during export (excluding
+    /// staged-only content types like newspapers/books and junk parser buckets).
+    pub fn matching_subpack_ids(&self, row: &SeriesMatchRow<'_>) -> Vec<String> {
+        if is_excluded_content_type(row.content_type)
+            || is_junk_bucket_series_id(row.id)
+            || row.issue_count <= 0
+        {
+            return Vec::new();
+        }
+        let mut matched: Vec<String> = Vec::new();
+        for sp in &self.subpacks {
+            if self.matches_non_catch_all(sp, row) {
+                matched.push(sp.id.clone());
+            }
+        }
+        if matched.is_empty() {
+            for sp in &self.subpacks {
+                if sp.catch_all
+                    && row.issue_count >= sp.effective_min_issues(self.default_min_issues)
+                {
+                    matched.push(sp.id.clone());
+                }
+            }
+        }
+        matched
     }
 }
 
