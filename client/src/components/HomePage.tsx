@@ -2,14 +2,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
+  ArrowUpDown,
   BookMarked,
   BookmarkPlus,
+  Check,
+  ChevronDown,
   Clock,
-  Filter,
   Flag,
   Layers,
   Loader2,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Tag,
   X,
@@ -50,6 +53,13 @@ interface HomePageProps {
   onOpenCatalogSettings?: () => void;
 }
 
+const SORT_OPTIONS: ReadonlyArray<{ value: HomeSort; label: string }> = [
+  { value: 'popular', label: 'Most Popular' },
+  { value: 'issues', label: 'Most Issues' },
+  { value: 'name', label: 'A–Z' },
+  { value: 'year', label: 'Earliest' },
+];
+
 const DECADE_OPTIONS = [
   { value: '', label: 'All Eras' },
   { value: 'pre1950', label: 'Pre-1950' },
@@ -84,7 +94,6 @@ export function HomePage({
   onOpenCatalogSettings,
 }: HomePageProps) {
   const [seriesList, setSeriesList] = useState<Series[]>([]);
-  const [totalCount, setTotalCount] = useState(0);
   const [hasMore, setHasMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [matchingIssues, setMatchingIssues] = useState<IssueSearchHit[]>([]);
@@ -103,7 +112,8 @@ export function HomePage({
     [catalogStatus?.installedPacks]
   );
   const effectivePack = activePack ?? '';
-  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
+  const [openMenu, setOpenMenu] = useState<'pack' | 'topic' | 'filters' | null>(null);
+  const [topicSearch, setTopicSearch] = useState('');
   const [availableFilters, setAvailableFilters] = useState<AvailableFilters>({
     categories: [],
     tags: [],
@@ -120,8 +130,81 @@ export function HomePage({
 
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   const shelfNameInputRef = useRef<HTMLInputElement | null>(null);
+  const filtersPopoverRef = useRef<HTMLDivElement | null>(null);
+  const filtersButtonRef = useRef<HTMLButtonElement | null>(null);
+  const packMenuRef = useRef<HTMLDivElement | null>(null);
+  const packButtonRef = useRef<HTMLButtonElement | null>(null);
+  const topicMenuRef = useRef<HTMLDivElement | null>(null);
+  const topicButtonRef = useRef<HTMLButtonElement | null>(null);
+  const topicSearchInputRef = useRef<HTMLInputElement | null>(null);
   const loadMoreAbortRef = useRef<AbortController | null>(null);
   const queryKeyRef = useRef('');
+
+  useEffect(() => {
+    if (openMenu !== 'topic') {
+      setTopicSearch('');
+    }
+  }, [openMenu]);
+
+  useEffect(() => {
+    if (openMenu === null) return;
+
+    const isMobile =
+      typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 639px)').matches;
+    const prevOverflow = document.body.style.overflow;
+    if (isMobile) {
+      document.body.style.overflow = 'hidden';
+    }
+
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target;
+      if (!(target instanceof Node)) return;
+      if (
+        openMenu === 'filters' &&
+        filtersPopoverRef.current &&
+        !filtersPopoverRef.current.contains(target)
+      ) {
+        setOpenMenu(null);
+      } else if (
+        openMenu === 'pack' &&
+        packMenuRef.current &&
+        !packMenuRef.current.contains(target)
+      ) {
+        setOpenMenu(null);
+      } else if (
+        openMenu === 'topic' &&
+        topicMenuRef.current &&
+        !topicMenuRef.current.contains(target)
+      ) {
+        setOpenMenu(null);
+      }
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      if (openMenu === 'filters') {
+        setOpenMenu(null);
+        filtersButtonRef.current?.focus();
+      } else if (openMenu === 'pack') {
+        setOpenMenu(null);
+        packButtonRef.current?.focus();
+      } else if (openMenu === 'topic') {
+        setOpenMenu(null);
+        topicButtonRef.current?.focus();
+      }
+    };
+
+    document.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      if (isMobile) {
+        document.body.style.overflow = prevOverflow;
+      }
+      document.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [openMenu]);
 
   useEffect(() => {
     if (savingShelf) {
@@ -168,6 +251,7 @@ export function HomePage({
   );
 
   const handleSelectPack = (nextPack: string | null) => {
+    setOpenMenu(null);
     onActivePackChange(nextPack);
     if (filters.category || filters.pack) {
       const rest = { ...filters };
@@ -177,9 +261,81 @@ export function HomePage({
     }
   };
 
-  const handleClearFilters = () => {
+  const isAllInstalledView = effectivePack === '' && installedPacks.length > 1;
+  const hasTopics = availableFilters.categories.length > 1 || Boolean(filters.category);
+  const showTopicSearch = isAllInstalledView || availableFilters.categories.length > 10;
+
+  const topicGroups = useMemo(() => {
+    if (!isAllInstalledView) {
+      return [
+        {
+          packId: effectivePack || null,
+          packLabel: null as string | null,
+          categories: availableFilters.categories,
+        },
+      ];
+    }
+
+    const availableSet = new Set(availableFilters.categories);
+    const covered = new Set<string>();
+    const groups: Array<{ packId: string | null; packLabel: string | null; categories: string[] }> =
+      [];
+
+    for (const p of installedPacks) {
+      const rawCats = p.categories.filter((c) => c.trim().length > 0);
+      const intersected =
+        availableSet.size > 0 ? rawCats.filter((c) => availableSet.has(c)) : rawCats;
+      const cats = intersected.length > 0 ? intersected : rawCats;
+      if (cats.length === 0) continue;
+      for (const c of cats) covered.add(c);
+      groups.push({ packId: p.id, packLabel: p.label, categories: cats });
+    }
+
+    const uncovered = availableFilters.categories.filter((c) => !covered.has(c));
+    if (uncovered.length > 0) {
+      groups.push({ packId: null, packLabel: 'Other', categories: uncovered });
+    }
+
+    return groups;
+  }, [isAllInstalledView, effectivePack, installedPacks, availableFilters.categories]);
+
+  const filteredTopicGroups = useMemo(() => {
+    const q = topicSearch.trim().toLowerCase();
+    if (!q) return topicGroups;
+    const result: typeof topicGroups = [];
+    for (const group of topicGroups) {
+      if (group.packLabel && group.packLabel.toLowerCase().includes(q)) {
+        result.push(group);
+        continue;
+      }
+      const cats = group.categories.filter((c) => c.toLowerCase().includes(q));
+      if (cats.length > 0) {
+        result.push({ ...group, categories: cats });
+      }
+    }
+    return result;
+  }, [topicGroups, topicSearch]);
+
+  const handleSelectTopic = (packId: string | null, category: string | undefined) => {
+    setOpenMenu(null);
+    setTopicSearch('');
+    if (category === undefined) {
+      updateFilters({ category: undefined });
+      return;
+    }
+    if (isAllInstalledView && packId && packId !== effectivePack) {
+      onActivePackChange(packId);
+      const nextFilters: SearchFilters = { ...filters, category };
+      delete nextFilters.pack;
+      onFiltersChange(nextFilters);
+      return;
+    }
+    updateFilters({ category });
+  };
+
+  const handleClearPopoverFilters = () => {
     setTagDraft('');
-    onFiltersChange({});
+    onFiltersChange(filters.category ? { category: filters.category } : {});
   };
 
   const handleResetAll = () => {
@@ -190,18 +346,72 @@ export function HomePage({
 
   const activePackInfo = installedPacks.find((p) => p.id === effectivePack) ?? null;
 
-  const activeFilterCount =
+  const popoverFilterCount =
     (filters.decade ? 1 : 0) +
     (filters.minIssues && filters.minIssues > 1 ? 1 : 0) +
-    (filters.category ? 1 : 0) +
     (filters.tag ? 1 : 0) +
     (filters.country ? 1 : 0) +
     (filters.language ? 1 : 0) +
     (filters.publisher ? 1 : 0) +
     (filters.openOnly ? 1 : 0);
 
-  const hasActiveFilters = activeFilterCount > 0;
+  const hasActiveFilters = popoverFilterCount > 0 || Boolean(filters.category);
   const canSaveShelf = hasActiveFilters || searchQuery.trim().length > 0;
+
+  const activeFilterChips: Array<{ key: string; label: string; onRemove: () => void }> = [];
+  if (filters.decade) {
+    const label = DECADE_OPTIONS.find((o) => o.value === filters.decade)?.label ?? filters.decade;
+    activeFilterChips.push({
+      key: 'decade',
+      label,
+      onRemove: () => updateFilters({ decade: undefined }),
+    });
+  }
+  if (filters.minIssues && filters.minIssues > 1) {
+    activeFilterChips.push({
+      key: 'minIssues',
+      label: `${filters.minIssues}+ issues`,
+      onRemove: () => updateFilters({ minIssues: undefined }),
+    });
+  }
+  if (filters.tag) {
+    activeFilterChips.push({
+      key: 'tag',
+      label: `Tag: ${filters.tag}`,
+      onRemove: () => {
+        setTagDraft('');
+        updateFilters({ tag: undefined });
+      },
+    });
+  }
+  if (filters.country) {
+    activeFilterChips.push({
+      key: 'country',
+      label: filters.country,
+      onRemove: () => updateFilters({ country: undefined }),
+    });
+  }
+  if (filters.language) {
+    activeFilterChips.push({
+      key: 'language',
+      label: filters.language,
+      onRemove: () => updateFilters({ language: undefined }),
+    });
+  }
+  if (filters.publisher) {
+    activeFilterChips.push({
+      key: 'publisher',
+      label: filters.publisher,
+      onRemove: () => updateFilters({ publisher: undefined }),
+    });
+  }
+  if (filters.openOnly) {
+    activeFilterChips.push({
+      key: 'openOnly',
+      label: 'Open Access',
+      onRemove: () => updateFilters({ openOnly: undefined }),
+    });
+  }
 
   useEffect(() => {
     const controller = new AbortController();
@@ -330,7 +540,6 @@ export function HomePage({
             setSeriesList(sRes.series);
             setMatchingIssues(sRes.issues ?? []);
             const nextTotal = sRes.totalCount ?? sRes.series.length;
-            setTotalCount(nextTotal);
             setHasMore(sRes.hasMore ?? sRes.series.length < nextTotal);
             setHasLoaded(true);
           })
@@ -387,7 +596,6 @@ export function HomePage({
           return merged;
         });
         const nextTotal = sRes.totalCount ?? offset + sRes.series.length;
-        setTotalCount(nextTotal);
         setHasMore(sRes.hasMore ?? (sRes.series.length > 0 && offset + sRes.series.length < nextTotal));
       })
       .catch((err) => {
@@ -418,239 +626,303 @@ export function HomePage({
     return () => observer.disconnect();
   }, [hasMore, loading, loadingMore, loadMore]);
 
-  const filterBar = (
-    <div className="space-y-2">
-      {/* Mobile Filter Toggle */}
-      <div className="flex items-center justify-between gap-2 md:hidden">
-        <button
-          type="button"
-          aria-expanded={mobileFiltersOpen}
-          aria-controls="catalog-filter-controls"
-          onClick={() => setMobileFiltersOpen((v) => !v)}
-          className={`flex min-h-10 items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium transition ${
-            mobileFiltersOpen || hasActiveFilters
-              ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
-              : 'border-zinc-800 bg-zinc-900/80 text-zinc-300'
-          }`}
-        >
-          <Filter className="h-3.5 w-3.5 text-amber-400" />
-          <span>Filters</span>
-          {activeFilterCount > 0 && (
-            <span className="rounded-full bg-amber-500 px-1.5 py-0.5 font-mono-code text-[10px] font-semibold text-zinc-950">
-              {activeFilterCount}
-            </span>
-          )}
-        </button>
+  const saveShelfForm = (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        void handleSaveShelf();
+      }}
+      className="flex items-center gap-1.5"
+    >
+      <input
+        ref={shelfNameInputRef}
+        type="text"
+        aria-label="Smart shelf name"
+        value={newShelfName}
+        onChange={(e) => setNewShelfName(e.target.value)}
+        placeholder="Shelf name..."
+        className="w-36 rounded-md border border-amber-500/50 bg-zinc-900 px-2 py-1 text-xs text-zinc-100 outline-none"
+      />
+      <button
+        type="submit"
+        className="rounded-md bg-amber-500 px-2 py-1 text-xs font-medium text-zinc-950 hover:bg-amber-400"
+      >
+        Save
+      </button>
+      <button
+        type="button"
+        aria-label="Cancel saving shelf"
+        onClick={() => {
+          setSavingShelf(false);
+          setNewShelfName('');
+        }}
+        className="rounded-md px-1.5 py-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+      >
+        <X className="h-3.5 w-3.5" />
+      </button>
+    </form>
+  );
 
-        {hasActiveFilters && (
+  const packSwitcherMenu = installedPacks.length > 1 && openMenu === 'pack' && (
+    <div
+      id="catalog-pack-menu"
+      role="menu"
+      aria-label="Catalog packs"
+      className="fixed right-0 bottom-0 left-0 z-50 flex max-h-[82dvh] flex-col rounded-t-2xl border-t border-zinc-800 bg-[#14171d] shadow-2xl shadow-black/80 sm:absolute sm:top-full sm:right-auto sm:bottom-auto sm:left-0 sm:z-40 sm:mt-2 sm:max-h-[70vh] sm:w-72 sm:rounded-xl sm:border"
+    >
+      <div className="flex flex-col border-b border-zinc-800/80 px-4 pt-2.5 pb-2.5 sm:hidden">
+        <div className="mx-auto mb-2.5 h-1 w-9 rounded-full bg-zinc-700" aria-hidden="true" />
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs font-semibold tracking-wider text-zinc-300 uppercase">
+            Catalog Packs
+          </span>
           <button
             type="button"
-            onClick={handleClearFilters}
-            className="flex min-h-10 items-center gap-1 rounded-lg px-2.5 py-2 text-xs text-amber-300 hover:bg-zinc-800"
+            aria-label="Close catalog packs"
+            onClick={() => {
+              setOpenMenu(null);
+              packButtonRef.current?.focus();
+            }}
+            className="rounded-md p-1.5 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-200"
           >
-            <X className="h-3.5 w-3.5" />
-            Clear
+            <X className="h-4 w-4" />
           </button>
+        </div>
+      </div>
+
+      <div className="safe-pb-4 overflow-y-auto p-2 sm:p-1.5">
+        {installedPacks.map((p) => {
+          const active = effectivePack === p.id;
+          return (
+            <button
+              key={p.id}
+              type="button"
+              role="menuitemradio"
+              aria-checked={active}
+              onClick={() => handleSelectPack(p.id)}
+              className={`flex min-h-11 w-full items-center justify-between gap-2 rounded-lg px-3 py-2.5 text-left text-sm transition sm:min-h-0 sm:px-2.5 sm:py-2 sm:text-xs ${
+                active
+                  ? 'bg-amber-500/15 font-medium text-amber-300'
+                  : 'text-zinc-300 hover:bg-zinc-800/80 hover:text-zinc-100'
+              }`}
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                <Check className={`h-3.5 w-3.5 shrink-0 ${active ? 'opacity-100' : 'opacity-0'}`} />
+                <span className="truncate">{p.label}</span>
+              </span>
+              <span className="shrink-0 font-mono-code text-[11px] text-zinc-500 sm:text-[10px]">
+                {p.seriesCount.toLocaleString()}
+              </span>
+            </button>
+          );
+        })}
+        <div className="my-1 border-t border-zinc-800/80" />
+        <button
+          type="button"
+          role="menuitemradio"
+          aria-checked={effectivePack === ''}
+          onClick={() => handleSelectPack(null)}
+          className={`flex min-h-11 w-full items-center justify-between gap-2 rounded-lg px-3 py-2.5 text-left text-sm transition sm:min-h-0 sm:px-2.5 sm:py-2 sm:text-xs ${
+            effectivePack === ''
+              ? 'bg-amber-500/15 font-medium text-amber-300'
+              : 'text-zinc-300 hover:bg-zinc-800/80 hover:text-zinc-100'
+          }`}
+        >
+          <span className="flex min-w-0 items-center gap-2">
+            <Check
+              className={`h-3.5 w-3.5 shrink-0 ${effectivePack === '' ? 'opacity-100' : 'opacity-0'}`}
+            />
+            <span className="truncate">All Installed</span>
+          </span>
+        </button>
+      </div>
+    </div>
+  );
+
+  const normalizedTopicSearch = topicSearch.trim().toLowerCase();
+  const showAllTopicsOption =
+    !normalizedTopicSearch || 'all topics'.includes(normalizedTopicSearch);
+
+  const topicMenuPanel = hasTopics && openMenu === 'topic' && (
+    <div
+      id="catalog-topic-menu"
+      role="region"
+      aria-label="Catalog topics"
+      className={`fixed right-0 bottom-0 left-0 z-50 flex max-h-[82dvh] flex-col rounded-t-2xl border-t border-zinc-800 bg-[#14171d] shadow-2xl shadow-black/80 sm:absolute sm:top-full sm:right-auto sm:bottom-auto sm:left-0 sm:z-40 sm:mt-2 sm:max-h-[70vh] sm:rounded-2xl sm:border ${
+        isAllInstalledView ? 'sm:w-[32rem]' : 'sm:w-[26rem]'
+      }`}
+    >
+      <div className="shrink-0 px-4 pt-2.5 pb-2 sm:pt-3.5">
+        <div className="mx-auto mb-2.5 h-1 w-9 rounded-full bg-zinc-700 sm:hidden" aria-hidden="true" />
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-xs font-semibold tracking-wider text-zinc-300 uppercase">Topics</h2>
+          <div className="flex items-center gap-1.5">
+            {filters.category && (
+              <button
+                type="button"
+                onClick={() => handleSelectTopic(null, undefined)}
+                className="rounded-md px-2 py-1 text-xs font-medium text-amber-300 transition hover:bg-zinc-800"
+              >
+                Clear
+              </button>
+            )}
+            <button
+              type="button"
+              aria-label="Close topics"
+              onClick={() => {
+                setOpenMenu(null);
+                topicButtonRef.current?.focus();
+              }}
+              className="rounded-md p-1 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-200"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+
+        {showTopicSearch && (
+          <div className="relative mt-2.5">
+            <Search
+              className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500"
+              aria-hidden="true"
+            />
+            <input
+              ref={topicSearchInputRef}
+              type="text"
+              aria-label="Search topics"
+              value={topicSearch}
+              onChange={(e) => setTopicSearch(e.target.value)}
+              placeholder="Filter topics..."
+              className="min-h-10 w-full rounded-lg border border-zinc-700 bg-zinc-900 py-1.5 pr-8 pl-8 text-sm text-zinc-200 placeholder-zinc-500 outline-none focus:border-amber-500 sm:min-h-9 sm:text-xs"
+            />
+            {topicSearch && (
+              <button
+                type="button"
+                aria-label="Clear topic search"
+                onClick={() => {
+                  setTopicSearch('');
+                  topicSearchInputRef.current?.focus();
+                }}
+                className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
         )}
       </div>
 
-      <div
-        id="catalog-filter-controls"
-        className={`${
-          mobileFiltersOpen ? 'grid' : 'hidden'
-        } grid-cols-1 gap-2 rounded-xl border border-zinc-800/80 bg-[#171a21]/70 p-3.5 text-sm sm:grid-cols-2 md:flex md:flex-wrap md:items-center md:px-3.5 md:py-2.5 md:text-xs`}
-      >
-        <span className="hidden items-center gap-1.5 font-medium text-zinc-400 md:flex">
-          <Filter className="h-3.5 w-3.5 text-amber-400" />
-          Filters:
-        </span>
+      <div className="safe-pb-4 overflow-y-auto px-3 pb-3 sm:pb-3">
+        {showAllTopicsOption && (
+          <button
+            type="button"
+            aria-pressed={!filters.category}
+            onClick={() => handleSelectTopic(null, undefined)}
+            className={`mb-1 flex min-h-11 w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm font-medium transition sm:min-h-9 sm:text-xs ${
+              !filters.category
+                ? 'bg-amber-500/15 text-amber-300'
+                : 'text-zinc-200 hover:bg-zinc-800/80 hover:text-white'
+            }`}
+          >
+            <Check
+              className={`h-3.5 w-3.5 shrink-0 ${!filters.category ? 'opacity-100' : 'opacity-0'}`}
+            />
+            <span>All Topics</span>
+          </button>
+        )}
 
-        <select
-          aria-label="Filter by era"
-          value={filters.decade ?? ''}
-          onChange={(e) => updateFilters({ decade: e.target.value || undefined })}
-          className="min-h-10 rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-2 text-sm text-zinc-200 outline-none focus:border-amber-500 md:min-h-0 md:py-1 md:text-xs"
-        >
-          {DECADE_OPTIONS.map((opt) => (
-            <option key={opt.value} value={opt.value}>
-              {opt.label}
-            </option>
+        {filteredTopicGroups.length === 0 ? (
+          <div className="py-6 text-center text-xs text-zinc-500">
+            No topics matching “{topicSearch.trim()}”
+          </div>
+        ) : (
+          filteredTopicGroups.map((group) => (
+            <div key={group.packId ?? group.packLabel ?? 'default'}>
+              {group.packLabel && (
+                <div className="px-2 pt-3 pb-1.5 text-[11px] font-semibold tracking-wider text-zinc-500 uppercase">
+                  {group.packLabel}
+                </div>
+              )}
+              <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
+                {group.categories.map((cat) => {
+                  const active =
+                    filters.category === cat &&
+                    (!isAllInstalledView || group.packId === effectivePack);
+                  return (
+                    <button
+                      key={`${group.packId ?? 'other'}-${cat}`}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => handleSelectTopic(group.packId, cat)}
+                      className={`flex min-h-11 items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm transition sm:min-h-9 sm:text-xs ${
+                        active
+                          ? 'bg-amber-500/15 font-medium text-amber-300'
+                          : 'text-zinc-300 hover:bg-zinc-800/80 hover:text-zinc-100'
+                      }`}
+                    >
+                      <Check
+                        className={`h-3.5 w-3.5 shrink-0 ${active ? 'opacity-100' : 'opacity-0'}`}
+                      />
+                      <span className="truncate">{cat}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+    </div>
+  );
+
+  const filterBar = (
+    <div className="space-y-2">
+      {/* Active filter chips & quick actions */}
+      {(activeFilterChips.length > 0 ||
+        (searchQuery.trim().length > 0 && openMenu !== 'filters')) && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {activeFilterChips.map((chip) => (
+            <span
+              key={chip.key}
+              className="flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/10 py-1 pr-1.5 pl-2.5 text-xs text-amber-200"
+            >
+              <span>{chip.label}</span>
+              <button
+                type="button"
+                aria-label={`Remove ${chip.label} filter`}
+                onClick={chip.onRemove}
+                className="rounded-full p-0.5 text-amber-300/80 transition hover:bg-amber-500/20 hover:text-amber-100"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </span>
           ))}
-        </select>
 
-        <select
-          aria-label="Filter by minimum issue count"
-          value={filters.minIssues ?? 1}
-          onChange={(e) => {
-            const val = Number(e.target.value);
-            updateFilters({ minIssues: val > 1 ? val : undefined });
-          }}
-          className="min-h-10 rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-2 text-sm text-zinc-200 outline-none focus:border-amber-500 md:min-h-0 md:py-1 md:text-xs"
-        >
-          <option value={1}>Any issue count</option>
-          <option value={2}>2+ issues</option>
-          <option value={10}>10+ issues</option>
-          <option value={50}>50+ issues</option>
-        </select>
-
-        {availableFilters.categories.length > 0 && (
-          <select
-            aria-label="Filter by category"
-            value={filters.category ?? ''}
-            onChange={(e) => updateFilters({ category: e.target.value || undefined })}
-            className="min-h-10 w-full rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-2 text-sm text-zinc-200 outline-none focus:border-amber-500 md:min-h-0 md:w-auto md:max-w-[200px] md:py-1 md:text-xs"
-          >
-            <option value="">All Categories</option>
-            {availableFilters.categories.map((c) => (
-              <option key={c} value={c}>
-                {c}
-              </option>
-            ))}
-          </select>
-        )}
-
-        <div className="flex w-full items-center gap-1 md:w-auto">
-          <Tag className="hidden h-3 w-3 shrink-0 text-zinc-500 md:block" aria-hidden="true" />
-          <input
-            type="text"
-            aria-label="Filter by tag"
-            list="available-tag-options"
-            value={tagDraft}
-            onChange={(e) => setTagDraft(e.target.value)}
-            placeholder="Tag (e.g. short stories)"
-            className="min-h-10 w-full rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-2 text-sm text-zinc-200 placeholder-zinc-500 outline-none focus:border-amber-500 md:min-h-0 md:w-40 md:py-1 md:text-xs"
-          />
-          {availableFilters.tags.length > 0 && (
-            <datalist id="available-tag-options">
-              {availableFilters.tags.map((t) => (
-                <option key={t} value={t} />
-              ))}
-            </datalist>
-          )}
-        </div>
-
-        {availableFilters.countries.length > 0 && (
-          <select
-            aria-label="Filter by country"
-            value={filters.country ?? ''}
-            onChange={(e) => updateFilters({ country: e.target.value || undefined })}
-            className="min-h-10 w-full rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-2 text-sm text-zinc-200 outline-none focus:border-amber-500 md:min-h-0 md:w-auto md:max-w-[160px] md:py-1 md:text-xs"
-          >
-            <option value="">All Countries</option>
-            {availableFilters.countries.map((c) => (
-              <option key={c} value={c}>
-                {c}
-              </option>
-            ))}
-          </select>
-        )}
-
-        {availableFilters.languages.length > 0 && (
-          <select
-            aria-label="Filter by language"
-            value={filters.language ?? ''}
-            onChange={(e) => updateFilters({ language: e.target.value || undefined })}
-            className="min-h-10 w-full rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-2 text-sm text-zinc-200 outline-none focus:border-amber-500 md:min-h-0 md:w-auto md:max-w-[150px] md:py-1 md:text-xs"
-          >
-            <option value="">All Languages</option>
-            {availableFilters.languages.map((l) => (
-              <option key={l} value={l}>
-                {l}
-              </option>
-            ))}
-          </select>
-        )}
-
-        {availableFilters.publishers.length > 0 && (
-          <select
-            aria-label="Filter by publisher"
-            value={filters.publisher ?? ''}
-            onChange={(e) => updateFilters({ publisher: e.target.value || undefined })}
-            className="min-h-10 w-full rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-2 text-sm text-zinc-200 outline-none focus:border-amber-500 md:min-h-0 md:w-auto md:max-w-[170px] md:py-1 md:text-xs"
-          >
-            <option value="">All Publishers</option>
-            {availableFilters.publishers.map((p) => (
-              <option key={p} value={p}>
-                {p}
-              </option>
-            ))}
-          </select>
-        )}
-
-        <button
-          type="button"
-          aria-pressed={Boolean(filters.openOnly)}
-          onClick={() => updateFilters({ openOnly: !filters.openOnly || undefined })}
-          className={`min-h-10 rounded-md border px-2.5 py-2 font-medium transition md:min-h-0 md:py-1 ${
-            filters.openOnly
-              ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
-              : 'border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-zinc-600'
-          }`}
-        >
-          Open Access Only
-        </button>
-
-        <div className="ml-auto flex items-center gap-2">
-          {canSaveShelf && !savingShelf && (
+          {canSaveShelf && openMenu !== 'filters' && !savingShelf && (
             <button
               type="button"
               onClick={() => setSavingShelf(true)}
-              className="flex min-h-10 items-center gap-1 rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-zinc-300 transition hover:border-amber-500/40 hover:text-amber-300 md:min-h-0 md:py-1"
+              className="flex items-center gap-1 rounded-full border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-xs text-zinc-300 transition hover:border-amber-500/40 hover:text-amber-300"
             >
               <BookmarkPlus className="h-3.5 w-3.5" />
               <span>Save Shelf</span>
             </button>
           )}
 
-          {savingShelf && (
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void handleSaveShelf();
-              }}
-              className="flex items-center gap-1.5"
-            >
-              <input
-                ref={shelfNameInputRef}
-                type="text"
-                aria-label="Smart shelf name"
-                value={newShelfName}
-                onChange={(e) => setNewShelfName(e.target.value)}
-                placeholder="Shelf name..."
-                className="w-36 rounded-md border border-amber-500/50 bg-zinc-900 px-2 py-1 text-xs text-zinc-100 outline-none"
-              />
-              <button
-                type="submit"
-                className="rounded-md bg-amber-500 px-2 py-1 text-xs font-medium text-zinc-950 hover:bg-amber-400"
-              >
-                Save
-              </button>
-              <button
-                type="button"
-                aria-label="Cancel saving shelf"
-                onClick={() => {
-                  setSavingShelf(false);
-                  setNewShelfName('');
-                }}
-                className="rounded-md px-1.5 py-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </form>
-          )}
+          {savingShelf && openMenu !== 'filters' && saveShelfForm}
 
-          {hasActiveFilters && (
+          {popoverFilterCount > 0 && (
             <button
               type="button"
-              onClick={handleClearFilters}
-              className="hidden items-center gap-1 rounded-md px-2 py-1 text-amber-300 hover:bg-zinc-800 md:flex"
+              onClick={handleClearPopoverFilters}
+              className="flex items-center gap-1 rounded-full px-2 py-1 text-xs text-zinc-400 transition hover:bg-zinc-800 hover:text-amber-300"
             >
               <X className="h-3 w-3" />
               Clear
             </button>
           )}
         </div>
-      </div>
+      )}
 
       {/* Smart Shelves */}
       {smartShelves.length > 0 && (
@@ -706,25 +978,6 @@ export function HomePage({
       )}
     </div>
   );
-
-  const countLabel = (() => {
-    if (searchQuery.trim()) {
-      if (!hasLoaded && loading) return null;
-      return `${seriesList.length.toLocaleString()} of ${totalCount.toLocaleString()} series${
-        matchingIssues.length > 0 ? ` • ${matchingIssues.length} issues` : ''
-      }`;
-    }
-    if (hasLoaded) {
-      if (totalCount > seriesList.length) {
-        return `Showing ${seriesList.length.toLocaleString()} of ${totalCount.toLocaleString()} Series`;
-      }
-      return `${totalCount.toLocaleString()} Series`;
-    }
-    if (catalogStatus) {
-      return `${(activePackInfo ? activePackInfo.seriesCount : catalogStatus.seriesCount).toLocaleString()} Series`;
-    }
-    return null;
-  })();
 
   return (
     <main className="safe-pb-8 safe-px-4 sm:safe-px-6 mx-auto max-w-7xl space-y-10 py-8">
@@ -821,128 +1074,455 @@ export function HomePage({
 
       {/* Magazine Catalog */}
       <section className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2.5">
-            {searchQuery.trim() ? (
-              <Search className="h-4 w-4 text-amber-400" />
-            ) : (
-              <Layers className="h-4 w-4 text-amber-400" />
-            )}
-            <h1 className="font-serif-display text-2xl tracking-wide text-zinc-100">
-              {searchQuery.trim()
-                ? `Results matching “${searchQuery.trim()}”`
-                : activePackInfo
-                ? activePackInfo.label
-                : 'Catalog Shelf'}
-            </h1>
-            {countLabel && (
-              <span className="flex items-center gap-1.5 rounded-full bg-zinc-800/90 px-2.5 py-0.5 font-mono-code text-xs text-zinc-400">
-                {loading && <Loader2 className="h-3 w-3 animate-spin text-amber-400" />}
-                {countLabel}
-              </span>
-            )}
-          </div>
-
-          <div
-            role="group"
-            aria-label="Sort magazines"
-            className="flex max-w-full items-center gap-1.5 overflow-x-auto rounded-lg border border-zinc-800 bg-zinc-900/70 p-1 text-xs"
-          >
-            {(['popular', 'issues', 'name', 'year'] as const).map((s) => (
-              <button
-                key={s}
-                type="button"
-                aria-pressed={sort === s}
-                onClick={() => onSortChange(s)}
-                className={`min-h-8 whitespace-nowrap rounded-md px-2.5 py-1.5 font-medium transition sm:min-h-0 sm:py-1 ${
-                  sort === s ? 'bg-zinc-800 text-amber-300' : 'text-zinc-400 hover:text-zinc-200'
-                }`}
-              >
-                {s === 'popular'
-                  ? 'Most Popular'
-                  : s === 'issues'
-                  ? 'Most Issues'
-                  : s === 'name'
-                  ? 'A–Z'
-                  : 'Earliest'}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {installedPacks.length > 1 && (
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1" role="group" aria-label="Filter by catalog pack">
-            {installedPacks.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                aria-pressed={effectivePack === p.id}
-                onClick={() => handleSelectPack(p.id)}
-                className={`min-h-9 whitespace-nowrap rounded-full border px-3.5 py-1.5 text-xs font-medium transition sm:min-h-0 ${
-                  effectivePack === p.id
-                    ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
-                    : 'border-zinc-800 bg-zinc-900/70 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
-                }`}
-              >
-                {p.label}
-                <span className="ml-1.5 font-mono-code text-[10px] opacity-70">
-                  {p.seriesCount.toLocaleString()}
-                </span>
-              </button>
-            ))}
-            <button
-              type="button"
-              aria-pressed={effectivePack === ''}
-              onClick={() => handleSelectPack(null)}
-              className={`min-h-9 whitespace-nowrap rounded-full border px-3.5 py-1.5 text-xs font-medium transition sm:min-h-0 ${
-                effectivePack === ''
-                  ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
-                  : 'border-zinc-800 bg-zinc-900/70 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
-              }`}
-            >
-              All Installed
-            </button>
-          </div>
+        {openMenu !== null && (
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label="Close menu"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={() => setOpenMenu(null)}
+            className="fixed inset-0 z-40 bg-black/60 backdrop-blur-[1px] sm:hidden"
+          />
         )}
 
-        {availableFilters.categories.length > 1 && (
-          <div
-            className="flex items-center gap-1.5 overflow-x-auto pb-1"
-            role="group"
-            aria-label="Filter by topic"
-          >
-            <button
-              type="button"
-              aria-pressed={!filters.category}
-              onClick={() => updateFilters({ category: undefined })}
-              className={`min-h-8 whitespace-nowrap rounded-lg border px-2.5 py-1 text-[11px] font-medium transition sm:min-h-0 ${
-                !filters.category
-                  ? 'border-zinc-600 bg-zinc-800 text-zinc-100'
-                  : 'border-zinc-800/80 bg-zinc-900/50 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
-              }`}
-            >
-              All Topics
-            </button>
-            {availableFilters.categories.map((cat) => {
-              const active = filters.category === cat;
-              return (
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2.5">
+          {/* 1. Pack Title / Search Heading */}
+          <div className="flex w-full items-center gap-2 sm:w-auto">
+            {searchQuery.trim() ? (
+              <div className="flex flex-wrap items-center gap-2.5">
+                <Search className="h-4 w-4 shrink-0 text-amber-400" />
+                <h1 className="font-serif-display text-2xl tracking-wide text-zinc-100">
+                  Results matching “{searchQuery.trim()}”
+                </h1>
+                {installedPacks.length > 1 && (
+                  <div ref={packMenuRef} className="relative">
+                    <button
+                      ref={packButtonRef}
+                      type="button"
+                      aria-haspopup="menu"
+                      aria-expanded={openMenu === 'pack'}
+                      aria-controls="catalog-pack-menu"
+                      onClick={() => setOpenMenu((m) => (m === 'pack' ? null : 'pack'))}
+                      className="flex min-h-8 items-center gap-1 rounded-full border border-zinc-800 bg-zinc-900/70 px-2.5 py-1 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-amber-300"
+                    >
+                      <span>in {activePackInfo ? activePackInfo.label : 'All Installed'}</span>
+                      <ChevronDown
+                        className={`h-3.5 w-3.5 text-zinc-400 transition-transform ${
+                          openMenu === 'pack' ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </button>
+                    {packSwitcherMenu}
+                  </div>
+                )}
+                {loading && hasLoaded && (
+                  <Loader2
+                    className="h-3.5 w-3.5 animate-spin text-amber-400"
+                    aria-label="Updating catalog"
+                  />
+                )}
+              </div>
+            ) : installedPacks.length > 1 ? (
+              <div ref={packMenuRef} className="relative flex items-center gap-2">
                 <button
-                  key={cat}
+                  ref={packButtonRef}
                   type="button"
-                  aria-pressed={active}
-                  onClick={() => updateFilters({ category: active ? undefined : cat })}
-                  className={`min-h-8 whitespace-nowrap rounded-lg border px-2.5 py-1 text-[11px] font-medium transition sm:min-h-0 ${
-                    active
-                      ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
-                      : 'border-zinc-800/80 bg-zinc-900/50 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
+                  aria-haspopup="menu"
+                  aria-expanded={openMenu === 'pack'}
+                  aria-controls="catalog-pack-menu"
+                  onClick={() => setOpenMenu((m) => (m === 'pack' ? null : 'pack'))}
+                  className="-ml-2 flex min-h-10 items-center gap-2 rounded-xl px-2 py-1 text-left transition hover:bg-zinc-800/70 focus-visible:ring-2 focus-visible:ring-amber-500/50 focus-visible:outline-none"
+                >
+                  <Layers className="h-4 w-4 shrink-0 text-amber-400" />
+                  <h1 className="font-serif-display text-2xl tracking-wide text-zinc-100">
+                    {activePackInfo ? activePackInfo.label : 'All Installed'}
+                  </h1>
+                  <ChevronDown
+                    className={`h-4 w-4 shrink-0 text-zinc-400 transition-transform ${
+                      openMenu === 'pack' ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+                {packSwitcherMenu}
+                {loading && hasLoaded && (
+                  <Loader2
+                    className="h-3.5 w-3.5 animate-spin text-amber-400"
+                    aria-label="Updating catalog"
+                  />
+                )}
+              </div>
+            ) : (
+              <div className="flex items-center gap-2.5">
+                <Layers className="h-4 w-4 shrink-0 text-amber-400" />
+                <h1 className="font-serif-display text-2xl tracking-wide text-zinc-100">
+                  {activePackInfo ? activePackInfo.label : 'Catalog Shelf'}
+                </h1>
+                {loading && hasLoaded && (
+                  <Loader2
+                    className="h-3.5 w-3.5 animate-spin text-amber-400"
+                    aria-label="Updating catalog"
+                  />
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* 2. Breadcrumb slash (sm+) + Topic Picker Trigger */}
+          {hasTopics && (
+            <div ref={topicMenuRef} className="relative flex items-center gap-2">
+              <span
+                className="hidden select-none text-lg font-light text-zinc-700 sm:inline"
+                aria-hidden="true"
+              >
+                /
+              </span>
+              <button
+                ref={topicButtonRef}
+                type="button"
+                aria-expanded={openMenu === 'topic'}
+                aria-controls="catalog-topic-menu"
+                onClick={() => setOpenMenu((m) => (m === 'topic' ? null : 'topic'))}
+                className={`flex min-h-10 max-w-[10.5rem] items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition sm:min-h-[34px] sm:max-w-[14rem] ${
+                  openMenu === 'topic' || filters.category
+                    ? 'border-amber-500/45 bg-amber-500/12 text-amber-300'
+                    : 'border-zinc-800 bg-zinc-900/80 text-zinc-300 hover:border-zinc-700 hover:text-zinc-100'
+                }`}
+              >
+                <span className="truncate">{filters.category ?? 'All Topics'}</span>
+                <ChevronDown
+                  className={`h-3.5 w-3.5 shrink-0 transition-transform ${
+                    openMenu === 'topic' ? 'rotate-180' : ''
+                  } ${filters.category ? 'text-amber-300/80' : 'text-zinc-400'}`}
+                />
+              </button>
+              {topicMenuPanel}
+            </div>
+          )}
+
+          {/* 3. Right controls: Responsive Sort + Filters */}
+          <div className="ml-auto flex items-center gap-2">
+            {/* Compact sort dropdown below lg */}
+            <div className="relative lg:hidden">
+              <ArrowUpDown
+                className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400"
+                aria-hidden="true"
+              />
+              <select
+                aria-label="Sort magazines"
+                value={sort}
+                onChange={(e) => onSortChange(e.target.value as HomeSort)}
+                className="min-h-10 appearance-none rounded-lg border border-zinc-800 bg-zinc-900/80 py-1.5 pr-7 pl-8 text-xs font-medium text-zinc-200 transition outline-none focus:border-amber-500 sm:min-h-[34px]"
+              >
+                {SORT_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown
+                className="pointer-events-none absolute top-1/2 right-2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400"
+                aria-hidden="true"
+              />
+            </div>
+
+            {/* Segmented sort control at lg+ */}
+            <div
+              role="group"
+              aria-label="Sort magazines"
+              className="hidden items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900/70 p-1 text-xs lg:flex"
+            >
+              {SORT_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  aria-pressed={sort === opt.value}
+                  onClick={() => onSortChange(opt.value)}
+                  className={`rounded-md px-2.5 py-1 font-medium whitespace-nowrap transition ${
+                    sort === opt.value
+                      ? 'bg-zinc-800 text-amber-300'
+                      : 'text-zinc-400 hover:text-zinc-200'
                   }`}
                 >
-                  {cat}
+                  {opt.label}
                 </button>
-              );
-            })}
+              ))}
+            </div>
+
+            {/* Filters button & floating popover / mobile bottom sheet */}
+            <div ref={filtersPopoverRef} className="relative">
+              <button
+                ref={filtersButtonRef}
+                type="button"
+                aria-expanded={openMenu === 'filters'}
+                aria-controls="catalog-filters-popover"
+                onClick={() => setOpenMenu((m) => (m === 'filters' ? null : 'filters'))}
+                className={`flex min-h-10 items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-medium transition sm:min-h-[34px] ${
+                  openMenu === 'filters' || popoverFilterCount > 0
+                    ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                    : 'border-zinc-800 bg-zinc-900/80 text-zinc-300 hover:border-zinc-700 hover:text-zinc-100'
+                }`}
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5 text-amber-400" />
+                <span>Filters</span>
+                {popoverFilterCount > 0 && (
+                  <span className="rounded-full bg-amber-500 px-1.5 py-0.5 font-mono-code text-[10px] leading-none font-semibold text-zinc-950">
+                    {popoverFilterCount}
+                  </span>
+                )}
+              </button>
+
+              {openMenu === 'filters' && (
+                <div
+                  id="catalog-filters-popover"
+                  role="region"
+                  aria-label="Catalog filters"
+                  className="fixed right-0 bottom-0 left-0 z-50 flex max-h-[85dvh] flex-col rounded-t-2xl border-t border-zinc-800 bg-[#14171d] shadow-2xl shadow-black/80 sm:absolute sm:top-full sm:right-0 sm:bottom-auto sm:left-auto sm:z-40 sm:mt-2 sm:max-h-[75vh] sm:w-[27rem] sm:rounded-2xl sm:border"
+                >
+                  <div className="shrink-0 px-4 pt-3 pb-2 sm:pt-4">
+                    <div
+                      className="mx-auto mb-2.5 h-1 w-9 rounded-full bg-zinc-700 sm:hidden"
+                      aria-hidden="true"
+                    />
+                    <div className="flex items-center justify-between gap-2">
+                      <h2 className="text-xs font-semibold tracking-wider text-zinc-300 uppercase">
+                        Filters
+                      </h2>
+                      <div className="flex items-center gap-1.5">
+                        {popoverFilterCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={handleClearPopoverFilters}
+                            className="rounded-md px-2 py-1 text-xs font-medium text-amber-300 transition hover:bg-zinc-800"
+                          >
+                            Reset
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          aria-label="Close filters"
+                          onClick={() => {
+                            setOpenMenu(null);
+                            filtersButtonRef.current?.focus();
+                          }}
+                          className="rounded-md p-1 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-200"
+                        >
+                          <X className="h-4 w-4" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="overflow-y-auto px-4 pb-3">
+                    <div className="mt-1 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div className="space-y-1">
+                        <label
+                          htmlFor="filter-era-select"
+                          className="block text-[11px] font-medium text-zinc-400"
+                        >
+                          Era
+                        </label>
+                        <select
+                          id="filter-era-select"
+                          aria-label="Filter by era"
+                          value={filters.decade ?? ''}
+                          onChange={(e) => updateFilters({ decade: e.target.value || undefined })}
+                          className="min-h-10 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-sm text-zinc-200 outline-none focus:border-amber-500 sm:min-h-9 sm:text-xs"
+                        >
+                          {DECADE_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="space-y-1">
+                        <label
+                          htmlFor="filter-min-issues-select"
+                          className="block text-[11px] font-medium text-zinc-400"
+                        >
+                          Minimum Issues
+                        </label>
+                        <select
+                          id="filter-min-issues-select"
+                          aria-label="Filter by minimum issue count"
+                          value={filters.minIssues ?? 1}
+                          onChange={(e) => {
+                            const val = Number(e.target.value);
+                            updateFilters({ minIssues: val > 1 ? val : undefined });
+                          }}
+                          className="min-h-10 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-sm text-zinc-200 outline-none focus:border-amber-500 sm:min-h-9 sm:text-xs"
+                        >
+                          <option value={1}>Any issue count</option>
+                          <option value={2}>2+ issues</option>
+                          <option value={10}>10+ issues</option>
+                          <option value={50}>50+ issues</option>
+                        </select>
+                      </div>
+
+                      {availableFilters.languages.length > 0 && (
+                        <div className="space-y-1">
+                          <label
+                            htmlFor="filter-language-select"
+                            className="block text-[11px] font-medium text-zinc-400"
+                          >
+                            Language
+                          </label>
+                          <select
+                            id="filter-language-select"
+                            aria-label="Filter by language"
+                            value={filters.language ?? ''}
+                            onChange={(e) =>
+                              updateFilters({ language: e.target.value || undefined })
+                            }
+                            className="min-h-10 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-sm text-zinc-200 outline-none focus:border-amber-500 sm:min-h-9 sm:text-xs"
+                          >
+                            <option value="">All Languages</option>
+                            {availableFilters.languages.map((l) => (
+                              <option key={l} value={l}>
+                                {l}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+
+                      {availableFilters.countries.length > 0 && (
+                        <div className="space-y-1">
+                          <label
+                            htmlFor="filter-country-select"
+                            className="block text-[11px] font-medium text-zinc-400"
+                          >
+                            Country
+                          </label>
+                          <select
+                            id="filter-country-select"
+                            aria-label="Filter by country"
+                            value={filters.country ?? ''}
+                            onChange={(e) =>
+                              updateFilters({ country: e.target.value || undefined })
+                            }
+                            className="min-h-10 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-sm text-zinc-200 outline-none focus:border-amber-500 sm:min-h-9 sm:text-xs"
+                          >
+                            <option value="">All Countries</option>
+                            {availableFilters.countries.map((c) => (
+                              <option key={c} value={c}>
+                                {c}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+
+                      {availableFilters.publishers.length > 0 && (
+                        <div className="space-y-1 sm:col-span-2">
+                          <label
+                            htmlFor="filter-publisher-select"
+                            className="block text-[11px] font-medium text-zinc-400"
+                          >
+                            Publisher
+                          </label>
+                          <select
+                            id="filter-publisher-select"
+                            aria-label="Filter by publisher"
+                            value={filters.publisher ?? ''}
+                            onChange={(e) =>
+                              updateFilters({ publisher: e.target.value || undefined })
+                            }
+                            className="min-h-10 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-sm text-zinc-200 outline-none focus:border-amber-500 sm:min-h-9 sm:text-xs"
+                          >
+                            <option value="">All Publishers</option>
+                            {availableFilters.publishers.map((p) => (
+                              <option key={p} value={p}>
+                                {p}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+
+                      <div className="space-y-1 sm:col-span-2">
+                        <label
+                          htmlFor="filter-tag-input"
+                          className="block text-[11px] font-medium text-zinc-400"
+                        >
+                          Tag
+                        </label>
+                        <div className="relative">
+                          <Tag
+                            className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500"
+                            aria-hidden="true"
+                          />
+                          <input
+                            id="filter-tag-input"
+                            type="text"
+                            aria-label="Filter by tag"
+                            list="available-tag-options"
+                            value={tagDraft}
+                            onChange={(e) => setTagDraft(e.target.value)}
+                            placeholder="e.g. short stories"
+                            className="min-h-10 w-full rounded-lg border border-zinc-700 bg-zinc-900 py-1.5 pr-2.5 pl-8 text-sm text-zinc-200 placeholder-zinc-500 outline-none focus:border-amber-500 sm:min-h-9 sm:text-xs"
+                          />
+                        </div>
+                        {availableFilters.tags.length > 0 && (
+                          <datalist id="available-tag-options">
+                            {availableFilters.tags.map((t) => (
+                              <option key={t} value={t} />
+                            ))}
+                          </datalist>
+                        )}
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      aria-pressed={Boolean(filters.openOnly)}
+                      onClick={() => updateFilters({ openOnly: !filters.openOnly || undefined })}
+                      className={`mt-3 flex min-h-10 w-full items-center justify-between rounded-lg border px-3 py-2 text-xs font-medium transition sm:min-h-9 ${
+                        filters.openOnly
+                          ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
+                          : 'border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-zinc-600'
+                      }`}
+                    >
+                      <span>Open Access Only</span>
+                      <span
+                        aria-hidden="true"
+                        className={`flex h-4 w-7 items-center rounded-full p-0.5 transition ${
+                          filters.openOnly ? 'justify-end bg-amber-500' : 'justify-start bg-zinc-700'
+                        }`}
+                      >
+                        <span className="h-3 w-3 rounded-full bg-zinc-950" />
+                      </span>
+                    </button>
+                  </div>
+
+                  <div className="safe-pb-4 flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-zinc-800/80 px-4 pt-3 sm:pb-4">
+                    <div>
+                      {canSaveShelf && !savingShelf && (
+                        <button
+                          type="button"
+                          onClick={() => setSavingShelf(true)}
+                          className="flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-300 transition hover:border-amber-500/40 hover:text-amber-300"
+                        >
+                          <BookmarkPlus className="h-3.5 w-3.5" />
+                          <span>Save Shelf</span>
+                        </button>
+                      )}
+                      {savingShelf && saveShelfForm}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setOpenMenu(null)}
+                      className="min-h-10 rounded-lg bg-amber-500 px-4 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 sm:min-h-0 sm:px-3"
+                    >
+                      Done
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
-        )}
+        </div>
 
         {filterBar}
 
@@ -1074,9 +1654,6 @@ export function HomePage({
 
                 {(hasMore || loadingMore) && (
                   <div ref={sentinelRef} className="flex flex-col items-center gap-3 pt-2">
-                    <span className="font-mono-code text-xs text-zinc-500">
-                      Showing {seriesList.length.toLocaleString()} of {totalCount.toLocaleString()} series
-                    </span>
                     <button
                       type="button"
                       onClick={loadMore}
