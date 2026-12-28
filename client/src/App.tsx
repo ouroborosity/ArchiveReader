@@ -307,6 +307,9 @@ export function App() {
         appVersion={appVersion}
         appUpdate={appUpdate}
         onOpenAppUpdate={() => setAboutOpen(true)}
+        hideSearchOnMobile={route.name === 'series'}
+        onMobileBack={route.name === 'series' ? () => navigate('/') : undefined}
+        mobileTitle={route.name === 'series' ? route.nameHint : undefined}
       />
 
       {updateBanner && (

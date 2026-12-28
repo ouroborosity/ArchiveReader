@@ -48,6 +48,16 @@
   padding-right: calc(--spacing(--value(number)) + env(safe-area-inset-right, 0px));
 }
 
+@utility no-scrollbar-mobile {
+  @media (width < 40rem) {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+    &::-webkit-scrollbar {
+      display: none;
+    }
+  }
+}
+
 /* Custom subtle scrollbars */
 ::-webkit-scrollbar {
   width: 8px;

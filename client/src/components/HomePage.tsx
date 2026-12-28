@@ -980,11 +980,11 @@ export function HomePage({
   );
 
   return (
-    <main className="safe-pb-8 safe-px-4 sm:safe-px-6 mx-auto max-w-7xl space-y-10 py-8">
+    <main className="safe-pb-8 safe-px-4 sm:safe-px-6 mx-auto max-w-7xl space-y-5 py-4 sm:space-y-10 sm:py-8">
       {/* Continue Reading */}
       {!searchQuery.trim() && recent.length > 0 && (
         <section>
-          <div className="mb-4 flex items-center justify-between gap-2">
+          <div className="mb-2 flex items-center justify-between gap-2 sm:mb-4">
             <div className="flex items-center gap-2 text-xs font-semibold tracking-wider text-zinc-400 uppercase">
               <Clock className="h-3.5 w-3.5 text-amber-400" />
               Continue Reading
@@ -992,13 +992,13 @@ export function HomePage({
             <button
               type="button"
               onClick={() => setHistoryOpen(true)}
-              className="flex min-h-9 items-center gap-1 text-xs font-medium text-zinc-400 transition hover:text-amber-300"
+              className="flex min-h-8 items-center gap-1 text-xs font-medium text-zinc-400 transition hover:text-amber-300 sm:min-h-9"
             >
               <span>View more{recentTotalCount > 8 ? ` (${recentTotalCount})` : ''}</span>
               <ArrowRight className="h-3.5 w-3.5" />
             </button>
           </div>
-          <div className="flex snap-x snap-mandatory gap-3 overflow-x-auto pb-2">
+          <div className="no-scrollbar-mobile flex snap-x snap-mandatory gap-2.5 overflow-x-auto pb-0.5 sm:gap-3 sm:pb-2">
             {recent.map((item) => {
               const pct =
                 item.total_pages > 0
@@ -1007,36 +1007,36 @@ export function HomePage({
               return (
                 <div
                   key={item.identifier}
-                  className="group relative flex w-64 shrink-0 snap-start rounded-xl border border-zinc-800/80 bg-[#171a21] transition hover:border-amber-500/40 hover:bg-[#1c2029] sm:w-72"
+                  className="group relative flex w-60 shrink-0 snap-start rounded-xl border border-zinc-800/80 bg-[#171a21] transition hover:border-amber-500/40 hover:bg-[#1c2029] sm:w-72"
                 >
                   <button
                     type="button"
                     onClick={() => onOpenReader(item.identifier, item.series_name || item.title)}
-                    className="flex min-w-0 flex-1 items-center gap-3.5 p-3 pr-10 text-left"
+                    className="flex min-w-0 flex-1 items-center gap-2.5 p-2 pr-8 text-left sm:gap-3.5 sm:p-3 sm:pr-10"
                   >
-                    <div className="h-20 w-14 shrink-0 overflow-hidden rounded-md bg-zinc-900 ring-1 ring-zinc-800">
+                    <div className="h-14 w-10 shrink-0 overflow-hidden rounded-md bg-zinc-900 ring-1 ring-zinc-800 sm:h-20 sm:w-14">
                       <CoverImage
                         src={coverUrl(item.identifier)}
                         alt={item.title}
                         className="h-full w-full object-cover"
-                        iconClassName="h-5 w-5 text-zinc-700"
+                        iconClassName="h-4 w-4 text-zinc-700 sm:h-5 sm:w-5"
                       />
                     </div>
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-xs font-medium text-amber-400">
+                      <div className="truncate text-[11px] font-medium text-amber-400 sm:text-xs">
                         {item.series_name}
                       </div>
-                      <div className="mt-0.5 line-clamp-2 text-sm font-medium text-zinc-100 group-hover:text-white">
+                      <div className="mt-0.5 truncate text-xs font-medium text-zinc-100 group-hover:text-white sm:line-clamp-2 sm:whitespace-normal sm:text-sm">
                         {item.title}
                       </div>
-                      <div className="mt-2 flex items-center gap-2">
-                        <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-zinc-800">
+                      <div className="mt-1.5 flex items-center gap-2 sm:mt-2">
+                        <div className="h-1 flex-1 overflow-hidden rounded-full bg-zinc-800 sm:h-1.5">
                           <div
                             className="h-full rounded-full bg-amber-500"
                             style={{ width: `${pct}%` }}
                           />
                         </div>
-                        <span className="font-mono-code text-[11px] text-zinc-400">
+                        <span className="font-mono-code text-[10px] text-zinc-400 sm:text-[11px]">
                           p.{item.current_page + 1}
                         </span>
                       </div>
@@ -1061,7 +1061,7 @@ export function HomePage({
                     }}
                     title="Remove from history"
                     aria-label={`Remove ${item.title} from history`}
-                    className="absolute right-1.5 top-1.5 flex h-9 w-9 items-center justify-center rounded-md text-zinc-500 opacity-70 transition hover:bg-zinc-800 hover:text-zinc-200 group-hover:opacity-100 sm:h-7 sm:w-7"
+                    className="absolute right-1 top-1 flex h-8 w-8 items-center justify-center rounded-md text-zinc-500 opacity-70 transition hover:bg-zinc-800 hover:text-zinc-200 group-hover:opacity-100 sm:right-1.5 sm:top-1.5 sm:h-7 sm:w-7"
                   >
                     <X className="h-3.5 w-3.5" />
                   </button>
@@ -1073,7 +1073,7 @@ export function HomePage({
       )}
 
       {/* Magazine Catalog */}
-      <section className="space-y-4">
+      <section className="space-y-2.5 sm:space-y-4">
         {openMenu !== null && (
           <button
             type="button"
@@ -1085,7 +1085,7 @@ export function HomePage({
           />
         )}
 
-        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2.5">
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2 sm:gap-y-2.5">
           {/* 1. Pack Title / Search Heading */}
           <div className="flex w-full items-center gap-2 sm:w-auto">
             {searchQuery.trim() ? (
@@ -1131,10 +1131,10 @@ export function HomePage({
                   aria-expanded={openMenu === 'pack'}
                   aria-controls="catalog-pack-menu"
                   onClick={() => setOpenMenu((m) => (m === 'pack' ? null : 'pack'))}
-                  className="-ml-2 flex min-h-10 items-center gap-2 rounded-xl px-2 py-1 text-left transition hover:bg-zinc-800/70 focus-visible:ring-2 focus-visible:ring-amber-500/50 focus-visible:outline-none"
+                  className="-ml-2 flex min-h-9 items-center gap-2 rounded-xl px-2 py-0.5 text-left transition hover:bg-zinc-800/70 focus-visible:ring-2 focus-visible:ring-amber-500/50 focus-visible:outline-none sm:min-h-10 sm:py-1"
                 >
                   <Layers className="h-4 w-4 shrink-0 text-amber-400" />
-                  <h1 className="font-serif-display text-2xl tracking-wide text-zinc-100">
+                  <h1 className="font-serif-display text-xl tracking-wide text-zinc-100 sm:text-2xl">
                     {activePackInfo ? activePackInfo.label : 'All Installed'}
                   </h1>
                   <ChevronDown
@@ -1154,7 +1154,7 @@ export function HomePage({
             ) : (
               <div className="flex items-center gap-2.5">
                 <Layers className="h-4 w-4 shrink-0 text-amber-400" />
-                <h1 className="font-serif-display text-2xl tracking-wide text-zinc-100">
+                <h1 className="font-serif-display text-xl tracking-wide text-zinc-100 sm:text-2xl">
                   {activePackInfo ? activePackInfo.label : 'Catalog Shelf'}
                 </h1>
                 {loading && hasLoaded && (
@@ -1253,17 +1253,18 @@ export function HomePage({
               <button
                 ref={filtersButtonRef}
                 type="button"
+                aria-label="Filters"
                 aria-expanded={openMenu === 'filters'}
                 aria-controls="catalog-filters-popover"
                 onClick={() => setOpenMenu((m) => (m === 'filters' ? null : 'filters'))}
-                className={`flex min-h-10 items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-medium transition sm:min-h-[34px] ${
+                className={`flex min-h-10 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition sm:min-h-[34px] sm:gap-2 sm:px-3 ${
                   openMenu === 'filters' || popoverFilterCount > 0
                     ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
                     : 'border-zinc-800 bg-zinc-900/80 text-zinc-300 hover:border-zinc-700 hover:text-zinc-100'
                 }`}
               >
                 <SlidersHorizontal className="h-3.5 w-3.5 text-amber-400" />
-                <span>Filters</span>
+                <span className="hidden sm:inline">Filters</span>
                 {popoverFilterCount > 0 && (
                   <span className="rounded-full bg-amber-500 px-1.5 py-0.5 font-mono-code text-[10px] leading-none font-semibold text-zinc-950">
                     {popoverFilterCount}
