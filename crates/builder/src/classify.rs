@@ -267,40 +267,59 @@ fn collection_categories(col_lower: &str) -> (f64, &'static [&'static str]) {
         | "radiomagazines"
         | "radiomagazinesmisc"
         | "folkscanomy_electronics" => (10.0, &["Electronics & Radio", "Electronics & Audio"]),
-        "cinemamagazines" | "cinemamagazinesmisc" | "videomagazines" => (10.0, &["Movies & TV"]),
+        "cinemamagazines"
+        | "cinemamagazinesmisc"
+        | "videomagazines"
+        | "photoplaymagazine"
+        | "modernscreen"
+        | "classichollywood" => (10.0, &["Movies & TV"]),
         "musicmagazines" | "musicmagazinesmisc" | "misczinespunk" => {
             (10.0, &["Music & Audio", "Music & Punk"])
         }
         "artmagazines"
         | "artmagazines_misc"
+        | "photographymagazinesmisc"
         | "fashionmagazines"
         | "usmodernist"
         | "buildingtechnologyheritagelibrary" => {
             (10.0, &["Art & Design", "Art & Comics", "Arts & Culture"])
         }
-        "transportationmagazines" | "transportationmagazinesmisc" => {
+        "artcatalogs" => (10.0, &["Books & Media", "Art & Design"]),
+        "transportationmagazines" | "transportationmagazinesmisc" | "automotive-brochures" => {
             (10.0, &["Cars & Aviation", "Automotive & Parts"])
         }
+        "internationaltoolcataloglibrary" => (10.0, &["Tools & Hardware"]),
+        "europeannurserycatalogues" => (10.0, &["Home & Garden"]),
         "sportsmagazines"
         | "sportsmagazines_misc"
         | "prosportsmediaguides"
-        | "wrestlingmagazinesmisc" => (10.0, &["Sports & Outdoors"]),
+        | "wrestlingmagazinesmisc"
+        | "outdoormagazines" => (10.0, &["Sports & Outdoors"]),
         "historymagazines"
         | "historymagazinesmisc"
         | "writingmagazines"
         | "writingmagazinesmisc"
         | "regional_culture_magazines" => (8.0, &["History & Literature", "Personal & Literary"]),
+        "militarymagazines_misc" => (8.0, &["History & Literature", "News & Politics"]),
         "humor_magazines" | "humormagazines_misc" => (8.0, &["Humor & Satire"]),
         "kidmagazines" | "kidmagazinesmisc" => (10.0, &["Kids & Youth"]),
         "faithmagazines" => (10.0, &["Faith & Religion"]),
         "politicalmagazines"
         | "politicalmagazinesmisc"
         | "misczinesanarchism"
-        | "zines_various_anarchism" => (10.0, &["News & Politics", "Politics & Activism"]),
+        | "zines_various_anarchism"
+        | "zines_various_socialism"
+        | "zines_various_antifascism"
+        | "zinesmiscskinhead"
+        | "attac_zines" => (10.0, &["News & Politics", "Politics & Activism"]),
+        "newsletter-koho-kami" => (10.0, &["Community & Local"]),
         "businessmagazines" | "businessmagazines_misc" => {
             (8.0, &["News & Politics", "Business & Trade"])
         }
         "newsmagazines" => (6.0, &["News & Politics"]),
+        "cookingmiscellaneous" | "riviste-cucina" | "househomemagazinesmisc" => {
+            (10.0, &["Lifestyle & Hobbies"])
+        }
         "lifestylemagazines"
         | "lifestylemagazines_misc"
         | "travelmagazines"
@@ -308,10 +327,18 @@ fn collection_categories(col_lower: &str) -> (f64, &'static [&'static str]) {
         | "hobbymagazines"
         | "mischobbymagazines"
         | "healthandfitnessmagazines" => (6.0, &["Lifestyle & Hobbies", "Clubs & Hobbies"]),
+        "webcomicuniverse" | "comic_fanzines" => (8.0, &["Indie & Underground"]),
+        "fawcett-comics" | "ace-comics" => (10.0, &["Superheroes"]),
         "dutchcomicbooks" => (10.0, &["International"]),
         "animemangamagazines" | "miscanimemangamagazines" => (10.0, &["Anime Magazines"]),
         "manga_dojinshi" => (10.0, &["Doujinshi & Indie"]),
-        "pulp_misc_sf" | "sfmagazines" => (10.0, &["Science Fiction"]),
+        "pulp_misc_sf"
+        | "sfmagazines"
+        | "luchadores_del_espacio"
+        | "bolsilibros_la_conquista_del_espacio"
+        | "espacio_el_mundo_futuro"
+        | "heroes_del_espacio" => (10.0, &["Science Fiction"]),
+        "pulp_misc_adventure" => (10.0, &["Adventure & Action"]),
         "pulp_misc_mystery" => (10.0, &["Mystery & Detective"]),
         "pulp_misc_western" => (10.0, &["Western"]),
         "pulp_misc_horror" => (10.0, &["Horror & Supernatural"]),
@@ -475,6 +502,9 @@ fn collection_weight(col_lower: &str) -> f64 {
         // Curated genre-specific IA magazine collections are strong, reliable signals
         // and should outweigh noisy umbrella uploads like `zines_inbox` or `newsletters`.
         "cinemamagazines"
+        | "photoplaymagazine"
+        | "modernscreen"
+        | "classichollywood"
         | "videomagazines"
         | "gamemagazines"
         | "videogamemagazines"
@@ -504,13 +534,18 @@ fn collection_weight(col_lower: &str) -> f64 {
         | "faithmagazines"
         | "lifestylemagazines"
         | "lifestylemagazines_misc"
+        | "cookingmiscellaneous"
+        | "riviste-cucina"
+        | "househomemagazinesmisc"
         | "hobbymagazines"
         | "mischobbymagazines"
+        | "outdoormagazines"
         | "healthandfitnessmagazines"
         | "writingmagazines"
         | "writingmagazinesmisc"
         | "historymagazines"
         | "historymagazinesmisc"
+        | "militarymagazines_misc"
         | "regional_culture_magazines"
         | "kidmagazines"
         | "kidmagazinesmisc"
@@ -518,6 +553,7 @@ fn collection_weight(col_lower: &str) -> f64 {
         | "travelmagazinesmisc"
         | "artmagazines"
         | "artmagazines_misc"
+        | "photographymagazinesmisc"
         | "fashionmagazines" => 11.0,
         // Moderate weight so comic-satire titles (Cracked, MAD) can still win `comics` via title rules.
         "humor_magazines" | "humormagazines_misc" => 4.0,
@@ -544,6 +580,10 @@ fn collection_weight(col_lower: &str) -> f64 {
         | "underground_press"
         | "misczinesanarchism"
         | "zines_various_anarchism"
+        | "zines_various_socialism"
+        | "zines_various_antifascism"
+        | "zinesmiscskinhead"
+        | "attac_zines"
         | "misczinespunk"
         | "diplomacyzines"
         | "newsletters"
@@ -558,6 +598,7 @@ fn collection_weight(col_lower: &str) -> f64 {
         | "trade_catalogs"
         | "mail_order_catalogs"
         | "seed_catalogs"
+        | "jpn-brochures"
         | "newspapers"
         | "pub_newspapers" => 10.0,
         _ => 6.0,
@@ -1277,5 +1318,146 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(classify_series(&light_novel, &cfg).0, "books");
+    }
+
+    #[test]
+    fn classifies_generalized_collection_and_non_english_rules() {
+        let cfg = PacksConfig::load_default().unwrap();
+
+        // Catalogs: nursery, tools, automotive, Japanese brochures
+        let nursery = SeriesClassificationInput {
+            series_name: "Catalogue General".into(),
+            collections: HashMap::from([("europeannurserycatalogues".into(), 20)]),
+            tags: HashMap::from([
+                ("catalogs".into(), 20),
+                ("nursery stock catalogs".into(), 20),
+            ]),
+            issue_count: 20,
+            tagged_issue_count: 20,
+            ..Default::default()
+        };
+        let (pack, cats) = classify_series(&nursery, &cfg);
+        assert_eq!(pack, "catalogs");
+        assert!(cats.contains(&"Home & Garden".to_string()));
+
+        let tools = SeriesClassificationInput {
+            series_name: "Je fais tout".into(),
+            collections: HashMap::from([("internationaltoolcataloglibrary".into(), 50)]),
+            tags: HashMap::from([("catalogs".into(), 50), ("outils à bois".into(), 40)]),
+            issue_count: 50,
+            tagged_issue_count: 50,
+            ..Default::default()
+        };
+        let (pack, cats) = classify_series(&tools, &cfg);
+        assert_eq!(pack, "catalogs");
+        assert!(cats.contains(&"Tools & Hardware".to_string()));
+
+        let auto_brochure = SeriesClassificationInput {
+            series_name: "1974 Model Line".into(),
+            collections: HashMap::from([("automotive-brochures".into(), 10)]),
+            tags: HashMap::from([("catalogs".into(), 10), ("car brochure".into(), 10)]),
+            issue_count: 10,
+            tagged_issue_count: 10,
+            ..Default::default()
+        };
+        let (pack, cats) = classify_series(&auto_brochure, &cfg);
+        assert_eq!(pack, "catalogs");
+        assert!(cats.contains(&"Automotive & Parts".to_string()));
+
+        // Zines: socialism/communism/antifascism
+        let socialist = SeriesClassificationInput {
+            series_name: "Militant".into(),
+            collections: HashMap::from([("zines_inbox".into(), 100)]),
+            tags: HashMap::from([("zines".into(), 100), ("socialism".into(), 100)]),
+            issue_count: 100,
+            tagged_issue_count: 100,
+            ..Default::default()
+        };
+        let (pack, cats) = classify_series(&socialist, &cfg);
+        assert_eq!(pack, "zines");
+        assert!(cats.contains(&"Politics & Activism".to_string()));
+
+        // Comics: webcomicuniverse -> Indie & Underground, Turkish/Polish synonyms -> International
+        let webcomic = SeriesClassificationInput {
+            series_name: "Random Strip".into(),
+            collections: HashMap::from([("webcomicuniverse".into(), 15)]),
+            tags: HashMap::from([("comics".into(), 15)]),
+            issue_count: 15,
+            tagged_issue_count: 15,
+            ..Default::default()
+        };
+        let (pack, cats) = classify_series(&webcomic, &cfg);
+        assert_eq!(pack, "comics");
+        assert!(cats.contains(&"Indie & Underground".to_string()));
+
+        let intl_comic = SeriesClassificationInput {
+            series_name: "Milliyet Çocuk".into(),
+            collections: HashMap::from([("comics".into(), 40)]),
+            tags: HashMap::from([("comics".into(), 40), ("çizgi roman".into(), 30)]),
+            issue_count: 40,
+            tagged_issue_count: 40,
+            ..Default::default()
+        };
+        let (pack, cats) = classify_series(&intl_comic, &cfg);
+        assert_eq!(pack, "comics");
+        assert!(cats.contains(&"International".to_string()));
+
+        // Pulps -> Magazines rescue for movie fan magazines
+        let photoplay = SeriesClassificationInput {
+            series_name: "Photoplay".into(),
+            collections: HashMap::from([
+                ("photoplaymagazine".into(), 300),
+                ("pulpmagazinearchive".into(), 300),
+            ]),
+            tags: HashMap::from([("pulp fiction".into(), 300), ("cinema".into(), 250)]),
+            issue_count: 300,
+            tagged_issue_count: 300,
+            ..Default::default()
+        };
+        let (pack, cats) = classify_series(&photoplay, &cfg);
+        assert_eq!(pack, "magazines");
+        assert!(cats.contains(&"Movies & TV".to_string()));
+
+        // Pulps: Spanish sci-fi bolsilibros collection
+        let es_sf = SeriesClassificationInput {
+            series_name: "La Saga de los Aznar".into(),
+            collections: HashMap::from([
+                ("pulps".into(), 30),
+                ("luchadores_del_espacio".into(), 30),
+            ]),
+            tags: HashMap::from([("pulp fiction".into(), 30), ("ciencia ficción".into(), 30)]),
+            issue_count: 30,
+            tagged_issue_count: 30,
+            ..Default::default()
+        };
+        let (pack, cats) = classify_series(&es_sf, &cfg);
+        assert_eq!(pack, "pulps");
+        assert!(cats.contains(&"Science Fiction".to_string()));
+
+        // Newsletters: municipal bulletin collection
+        let kami = SeriesClassificationInput {
+            series_name: "Koho Kami".into(),
+            collections: HashMap::from([
+                ("newsletters".into(), 20),
+                ("newsletter-koho-kami".into(), 20),
+            ]),
+            tags: HashMap::from([("newsletters".into(), 20)]),
+            issue_count: 20,
+            tagged_issue_count: 20,
+            ..Default::default()
+        };
+        let (pack, cats) = classify_series(&kami, &cfg);
+        assert_eq!(pack, "newsletters");
+        assert!(cats.contains(&"Community & Local".to_string()));
+
+        // Newsstand: cooking & Romanian sports titles
+        let sportul = SeriesClassificationInput {
+            series_name: "Sportul".into(),
+            issue_count: 500,
+            ..Default::default()
+        };
+        let (pack, cats) = classify_series(&sportul, &cfg);
+        assert_eq!(pack, "magazines");
+        assert!(cats.contains(&"Sports & Outdoors".to_string()));
     }
 }

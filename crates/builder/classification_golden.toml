@@ -187,3 +187,33 @@ expected_content_type = "pulps"
 expected_subpacks = ["pulps"]
 forbidden_subpacks = ["newsstand", "tech-gaming"]
 expected_categories = ["Science Fiction"]
+
+[[cases]]
+series_id = "photoplay"
+note = "Classic movie fan magazine belongs in newsstand (Movies & TV), not pulps"
+expected_content_type = "magazines"
+expected_subpacks = ["newsstand"]
+forbidden_subpacks = ["pulps", "tech-gaming"]
+expected_categories = ["Movies & TV"]
+
+[[cases]]
+series_id = "modern-screen"
+note = "Classic movie fan magazine belongs in newsstand (Movies & TV), not pulps"
+expected_content_type = "magazines"
+expected_subpacks = ["newsstand"]
+forbidden_subpacks = ["pulps", "tech-gaming"]
+expected_categories = ["Movies & TV"]
+
+[[cases]]
+series_id = "militant"
+note = "Socialist zine/periodical belongs in zines (Politics & Activism), not General"
+expected_content_type = "zines"
+expected_subpacks = ["zines"]
+expected_categories = ["Politics & Activism"]
+
+[[cases]]
+series_id = "je-fais-tout"
+note = "French woodworking tool catalog belongs in catalogs (Tools & Hardware)"
+expected_content_type = "catalogs"
+expected_subpacks = ["catalogs"]
+expected_categories = ["Tools & Hardware"]

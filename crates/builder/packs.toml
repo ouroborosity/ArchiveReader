@@ -28,6 +28,9 @@ collections = [
   "computermagazinesfrench",
   "cinemamagazines",
   "cinemamagazinesmisc",
+  "photoplaymagazine",
+  "modernscreen",
+  "classichollywood",
   "videomagazines",
   "gamemagazines",
   "videogamemagazines",
@@ -41,13 +44,18 @@ collections = [
   "faithmagazines",
   "lifestylemagazines",
   "lifestylemagazines_misc",
+  "cookingmiscellaneous",
+  "riviste-cucina",
+  "househomemagazinesmisc",
   "hobbymagazines",
   "mischobbymagazines",
+  "outdoormagazines",
   "healthandfitnessmagazines",
   "writingmagazines",
   "writingmagazinesmisc",
   "historymagazines",
   "historymagazinesmisc",
+  "militarymagazines_misc",
   "regional_culture_magazines",
   "humor_magazines",
   "humormagazines_misc",
@@ -57,6 +65,7 @@ collections = [
   "travelmagazinesmisc",
   "artmagazines",
   "artmagazines_misc",
+  "photographymagazinesmisc",
   "fashionmagazines",
   "sciencemagazines",
   "sciencemagazines_misc",
@@ -75,7 +84,7 @@ collections = [
   "folkscanomy_electronics",
   "folkscanomy_science",
 ]
-tags = ["computers", "video games", "science", "electronics", "movies", "music", "photography", "aviation", "automotive", "sports", "fashion", "cooking"]
+tags = ["computers", "video games", "science", "electronics", "movies", "cinema", "motion pictures", "music", "photography", "aviation", "automotive", "sports", "fashion", "cooking"]
 title_keywords = ["magazine", "review", "monthly", "weekly", "digest", "world", "journal"]
 exclude_keywords = ["official gazette", "diario oficial", "boletin oficial", "bollettino ufficiale", "journal officiel", "bundesgesetzblatt", "gaceta oficial", "diario da republica", "gazette officielle", "monitorul oficial", "gazzetta ufficiale", "diario de sesiones", "diario sesiones", "lopinione", "l'opinione"]
 categories = [
@@ -103,14 +112,14 @@ categories = [
 "Electronics & Radio" = ["electronics", "radio", "amateur radio", "ham radio", "circuits", "telecommunications", "robotics", "engineering", "audio engineering", "hifi", "hi-fi", "stereo", "synthesizer", "diy electronics"]
 "Science & Mechanics" = ["science", "science and technology", "mechanics", "nature", "astronomy", "physics", "chemistry", "biology", "mathematics", "space", "ecology", "environment", "wildlife", "geology", "medicine", "scientific"]
 "News & Politics" = ["news", "politics", "political", "current events", "economics", "economica", "business", "finance", "government", "law", "society", "international", "journalism", "affairs", "foreign policy", "new republic", "new statesman", "conservative"]
-"Movies & TV" = ["movies", "film", "cinema", "television", "tv", "horror films", "sci-fi films", "animation", "hollywood", "video", "screen"]
-"Music & Audio" = ["music", "rock", "jazz", "classical", "punk", "metal", "hip hop", "guitar", "drums", "sound", "record", "audio", "vinyl", "concert", "rolling stone", "billboard"]
+"Movies & TV" = ["movies", "film", "cinema", "motion pictures", "television", "tv", "horror films", "sci-fi films", "animation", "hollywood", "video", "screen"]
+"Music & Audio" = ["music", "music magazine", "rock", "jazz", "classical", "punk", "metal", "heavy metal", "glam metal", "glam rock", "goth", "goth music", "jrock", "visual kei", "darkwave", "hip hop", "guitar", "drums", "sound", "record", "audio", "vinyl", "concert", "rolling stone", "billboard"]
 "Art & Design" = ["art", "design", "architecture", "architect", "architects", "architectural", "photography", "graphic design", "illustration", "typography", "crafts", "fashion", "ceramics", "painting"]
-"History & Literature" = ["history", "historical", "archaeology", "culture", "literature", "literary", "books", "military history", "world war", "biography", "anthropology", "mythology", "philosophy", "folklore", "new yorker", "atlantic monthly", "partisan review", "hudson review", "new criterion", "north american review"]
+"History & Literature" = ["history", "historical", "archaeology", "culture", "literature", "literary", "literara", "literatura", "literario", "books", "military history", "world war", "biography", "anthropology", "mythology", "philosophy", "folklore", "new yorker", "atlantic monthly", "partisan review", "hudson review", "new criterion", "north american review"]
 "Humor & Satire" = ["humor", "humour", "satire", "parody", "comedy", "cartoons", "funny", "private eye", "punch", "national lampoon"]
-"Lifestyle & Hobbies" = ["lifestyle", "hobbies", "cooking", "food", "recipes", "garden", "gardening", "travel", "home", "woodworking", "knitting", "model railroad", "models", "pets", "health", "fitness", "diy"]
+"Lifestyle & Hobbies" = ["lifestyle", "hobbies", "cooking", "cooking magazine", "food", "recipes", "ricette", "cucina", "garden", "gardening", "travel", "home", "home improvement", "woodworking", "knitting", "model railroad", "models", "pets", "health", "fitness", "diy"]
 "Cars & Aviation" = ["automotive", "cars", "car", "automobile", "motorcycle", "motorcycles", "aviation", "aircraft", "airplane", "aerospace", "flying", "racing", "motorsport", "trains", "railroad", "boating"]
-"Sports & Outdoors" = ["sports", "football", "baseball", "basketball", "soccer", "hockey", "tennis", "golf", "fishing", "hunting", "camping", "hiking", "climbing", "cycling", "skiing", "outdoors", "surfing", "boxing", "wrestling"]
+"Sports & Outdoors" = ["sports", "sportul", "football", "fotbal", "futbol", "futebol", "baseball", "basketball", "soccer", "hockey", "tennis", "golf", "fishing", "hunting", "camping", "hiking", "climbing", "cycling", "skiing", "outdoor", "outdoors", "surfing", "boxing", "wrestling"]
 "Kids & Youth" = ["children", "kids", "youth", "teen", "boys life", "scouting", "juvenile", "murzilka", "highlights"]
 "Faith & Religion" = ["religion", "christian", "christianity", "catholic", "church", "bible", "theology", "faith", "jewish", "islam", "buddhism", "spiritual", "commonweal"]
 
@@ -138,11 +147,11 @@ categories = [
 ]
 
 [packs.category_rules]
-"Science Fiction" = ["science fiction", "sf", "asimov", "space opera", "future", "robots", "aliens", "cyberpunk", "astounding", "amazing stories", "galaxy", "startling stories", "wonder stories", "time travel"]
+"Science Fiction" = ["science fiction", "ciencia ficcion", "sf", "asimov", "space opera", "future", "robots", "aliens", "cyberpunk", "astounding", "amazing stories", "galaxy", "startling stories", "wonder stories", "time travel"]
 "Fantasy & Weird" = ["fantasy", "weird fiction", "weird tales", "sword and sorcery", "lovecraft", "cthulhu", "mythic", "magic", "unknown worlds", "fantastic"]
 "Mystery & Detective" = ["mystery", "detective", "detective fiction", "crime", "hardboiled", "noir", "noir fiction", "sleuth", "murder", "black mask", "dime detective", "shadow"]
 "Horror & Supernatural" = ["horror", "supernatural", "ghost", "vampire", "occult", "terror", "macabre", "gothic", "shudder"]
-"Adventure & Action" = ["adventure", "action", "jungle", "pirates", "explorer", "argosy", "blue book", "thrilling adventures", "doc savage"]
+"Adventure & Action" = ["adventure", "aventuras", "action", "jungle", "pirates", "explorer", "argosy", "blue book", "thrilling adventures", "doc savage", "dime novel", "dime novels", "storypaper"]
 "Western" = ["western", "westerns", "cowboy", "frontier", "ranch", "outlaw", "gunslinger"]
 "Romance & Spicy" = ["romance", "spicy", "love stories", "confessions", "saucy", "ranch romances"]
 "Aviation & War" = ["war", "air war", "aviation", "combat", "military", "battle", "flying aces", "sky fighters", "g-8"]
@@ -171,13 +180,13 @@ categories = [
 ]
 
 [packs.category_rules]
-"Superheroes" = ["superhero", "superheroes", "batman", "superman", "spider-man", "x-men", "avengers", "marvel", "dc comics", "justice league", "captain america", "wonder woman"]
+"Superheroes" = ["superhero", "superheroes", "batman", "superman", "spider-man", "x-men", "avengers", "hulk", "iron man", "thor", "wolverine", "deadpool", "spawn", "green lantern", "marvel", "dc comics", "image comics", "fawcett", "justice league", "captain america", "wonder woman"]
 "Sci-Fi & Fantasy" = ["science fiction", "fantasy", "space", "space fiction", "starblazer", "cyberpunk", "heavy metal", "star wars", "star trek", "conan"]
 "Humor & Satire" = ["humor", "comedy", "satire", "parody", "mad", "cracked", "funny", "archie", "disney", "looney tunes"]
 "Horror & Crime" = ["horror", "crime", "ec comics", "tales from the crypt", "noir", "mystery", "vampire", "zombie", "suspense"]
 "Indie & Underground" = ["indie", "underground comix", "underground", "alternative comics", "mini-comic", "anthology", "independent"]
 "Classic Strips" = ["comic strip", "strips", "golden age", "silver age", "newspaper strip", "vintage comics", "pulps", "peanuts", "popeye", "flash gordon"]
-"International" = ["bande dessinee", "fumetti", "european comics", "dutch", "french", "franco-belgian", "bd"]
+"International" = ["bande dessinee", "fumetti", "fumetto", "european comics", "komiks", "cizgiroman", "cizgi roman", "dergi", "dutch", "french", "franco-belgian", "bd"]
 
 [[packs]]
 id = "manga"
@@ -215,7 +224,7 @@ description = "Independent zines, fanzines, punk publications, DIY booklets, and
 default_installed = false
 export = true
 priority = 55
-collections = ["zines", "fanzines", "underground_press", "misczinesanarchism", "zines_various_anarchism", "misczinespunk", "diplomacyzines"]
+collections = ["zines", "fanzines", "underground_press", "misczinesanarchism", "zines_various_anarchism", "zines_various_socialism", "zines_various_antifascism", "zinesmiscskinhead", "attac_zines", "misczinespunk", "diplomacyzines"]
 tags = ["zines", "zine", "fanzine", "fanzines", "punk", "diy", "perzine", "underground press", "small press", "anarchism", "counterculture", "self-published", "apa"]
 title_keywords = ["zine", "fanzine", "perzine", "chapbook", "mini-zine", "minizine"]
 weak_title_keywords = ["punk", "underground", "diy", "distro"]
@@ -234,7 +243,7 @@ categories = [
 "Music & Punk" = ["punk", "hardcore", "music", "indie rock", "metal", "emo", "goth", "riot grrrl", "concert", "band", "record review"]
 "Sci-Fi & Fandom" = ["science fiction", "fandom", "fanzine", "star trek", "doctor who", "anime", "apa", "sf fandom", "convention"]
 "Art & Comics" = ["art", "comics", "illustration", "collage", "photography", "drawing", "visual art", "graffiti", "street art"]
-"Politics & Activism" = ["politics", "activism", "anarchism", "feminism", "queer", "social justice", "labor", "ecology", "environment", "anti-war", "radical"]
+"Politics & Activism" = ["politics", "activism", "anarchism", "socialism", "socialist", "communism", "communist", "antifascism", "anti-fascism", "nationalism", "fascism", "pacifism", "capitalism", "marxism", "trotskyism", "feminism", "queer", "social justice", "labor", "union", "workers", "ecology", "environment", "anti-war", "radical"]
 "DIY & Culture" = ["diy", "craft", "cooking", "vegan", "bicycle", "skateboarding", "counterculture", "subculture", "thrift", "gardening"]
 "Personal & Literary" = ["perzine", "personal", "diary", "memoir", "poetry", "fiction", "essay", "writing", "literature", "chapbook"]
 "Gaming & Tech" = ["gaming", "games", "rpg", "role-playing games", "hacker", "hacking", "phreaking", "computers", "cyberpunk", "linux", "programming", "2600"]
@@ -276,7 +285,7 @@ description = "Mail-order catalogs, trade catalogs, equipment brochures, seed ca
 default_installed = false
 export = true
 priority = 48
-collections = ["catalogs", "trade_catalogs", "mail_order_catalogs", "seed_catalogs"]
+collections = ["catalogs", "trade_catalogs", "mail_order_catalogs", "seed_catalogs", "jpn-brochures"]
 tags = ["catalogs", "catalog", "catalogue", "catalogues", "trade catalog", "mail order", "price list", "brochure", "flyer", "merchandise", "wholesale"]
 title_keywords = ["catalog", "catalogue", "price list", "mail order", "supply catalog", "equipment catalog", "seed catalog", "parts list"]
 weak_title_keywords = ["brochure", "flyer"]
@@ -295,12 +304,12 @@ categories = [
 [packs.category_rules]
 "Electronics & Audio" = ["electronics", "audio", "radio", "stereo", "hifi", "hi-fi", "components", "synthesizer", "camera", "radioshack", "radio shack", "heathkit"]
 "Computers & Software" = ["computers", "software", "hardware", "pc", "apple", "macintosh", "peripheral", "printer", "modem", "microcomputer"]
-"Tools & Hardware" = ["tools", "hardware", "machinery", "industrial", "plumbing", "electrical", "lumber", "workshop", "manufacturing"]
+"Tools & Hardware" = ["tools", "tool catalogs", "hardware", "machinery", "industrial", "plumbing", "electrical", "lumber", "workshop", "woodwork", "woodworking", "outils a bois", "manufacturing"]
 "Toys & Games" = ["toys", "games", "lego", "board games", "dolls", "model kit", "video games", "hobby", "christmas catalog"]
 "Fashion & Department" = ["fashion", "clothing", "apparel", "department store", "sears", "montgomery ward", "shoes", "jewelry", "textiles"]
-"Home & Garden" = ["home", "garden", "furniture", "seeds", "nursery", "plants", "flowers", "kitchen", "appliances", "lighting", "housewares"]
+"Home & Garden" = ["home", "garden", "furniture", "seeds", "seeds catalogs", "nursery", "nursery stock catalogs", "roses catalogs", "perennials catalogs", "trees catalogs", "dahlias catalogs", "fruits catalogs", "plants", "flowers", "kitchen", "appliances", "lighting", "housewares"]
 "Books & Media" = ["books", "media", "records", "vinyl", "music", "sheet music", "publishers", "film", "video", "prints"]
-"Automotive & Parts" = ["automotive", "cars", "parts", "accessories", "motorcycle", "tires", "tractor", "farm equipment", "bicycle"]
+"Automotive & Parts" = ["automotive", "cars", "car brochure", "auto brochure", "parts", "accessories", "motorcycle", "tires", "tractor", "farm equipment", "bicycle"]
 
 [[packs]]
 id = "newspapers"
